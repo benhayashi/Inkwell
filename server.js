@@ -106,7 +106,7 @@ function parseJsonLoose(text) {
 
 const asyncH = (fn) => (req, res) => fn(req, res).catch((e) => {
   console.error(e);
-  res.status(500).json({ error: String(e.message || e) });
+  res.status(e.statusCode || 500).json({ error: String(e.message || e) });
 });
 
 // Planning calls (interview, outline, bible, summary) send large prompts and
@@ -137,12 +137,74 @@ async function P(req, requested) {
     return providerFor(model, settings);
   }
   async function call(method, args) {
-    return ollama[method](await prepareCall(settings, task, args));
+    const prepared = await prepareCall(settings, task, {
+      ...args,
+      preferLowThink: args.preferLowThink ?? (req.path === '/api/write/critique'),
+    });
+    delete prepared._disableThink;
+    return ollama[method](prepared);
   }
   return {
     chatOnce: args => call('chatOnce', args),
     chatStream: args => call('chatStream', args),
   };
+}
+
+async function runEditorialCall(settings, task, { model, messages, format, options, signal, preferNoThink = false, preferLowThink = false }) {
+  const limits = budget(settings, task, model);
+  let stats = null;
+  const { _disableThink, ...callArgs } = await prepareCall(settings, task, {
+    model: limits.model,
+    messages,
+    format,
+    signal,
+    preferNoThink,
+    preferLowThink,
+    options,
+    onStats: value => { stats = value; },
+  });
+
+  const isTruncated = () => stats?.reason === 'length' || (stats && !stats.reason && stats.generated >= limits.output);
+  let answer = '';
+  let err = null;
+  try {
+    answer = await ollama.chatOnce(callArgs);
+  } catch (e) {
+    err = e;
+  }
+
+  const canRetryNoThink = limits.thinking === 'auto'
+    && callArgs.think !== false
+    && callArgs.think !== 'off'
+    && _disableThink !== undefined
+    && (stats?.hasThinking || (err && /returned no final answer/i.test(err.message)));
+
+  if ((err || isTruncated()) && canRetryNoThink) {
+    stats = null;
+    err = null;
+    try {
+      answer = await ollama.chatOnce({ ...callArgs, think: _disableThink });
+    } catch (retryErr) {
+      err = retryErr;
+    }
+  }
+
+  if (err) {
+    const errWithStatus = err;
+    if (/returned no final answer/i.test(err.message)) errWithStatus.statusCode = 502;
+    throw errWithStatus;
+  }
+  if (isTruncated()) {
+    const taskName = task === 'refine' ? 'Rewrite & refine' : 'Review & import';
+    const countNote = `${stats?.generated ?? limits.output}/${limits.output} tokens`;
+    const thinkNote = stats?.hasThinking ? '; model thinking consumed part of the response budget' : '';
+    const e = new Error(
+      `Response cut short (${countNote}${thinkNote}). Raise Response tokens in Settings → Models by task → ${taskName}, set Thinking to Off, or use smaller sections.`
+    );
+    e.statusCode = 502;
+    throw e;
+  }
+  return answer;
 }
 
 app.post('/api/models/inspect', asyncH(async (req, res) => {
@@ -247,14 +309,14 @@ for (const mode of ['memory', 'revise', 'outline-facts']) {
     }
     const controller = new AbortController();
     res.once('close', () => controller.abort());
-    let truncated = false;
-    const args = await prepareCall(settings, task, {
-      model: limits.model, messages, signal: controller.signal, format: editing ? undefined : extracting ? outlineSchema : memorySchema,
+    const answer = await runEditorialCall(settings, task, {
+      model: limits.model,
+      messages,
+      signal: controller.signal,
+      format: editing ? undefined : extracting ? outlineSchema : memorySchema,
       options: { num_ctx: limits.context, num_predict: limits.output, temperature: editing ? 0.35 : 0.15 },
-      onStats: stats => { truncated = stats.reason === 'length' || (!stats.reason && stats.generated >= limits.output); },
+      preferNoThink: !editing,
     });
-    const answer = await ollama.chatOnce(args);
-    if (truncated) return res.status(502).json({ error: 'Response cut short. Raise response tokens or use smaller sections.' });
     if (editing) return res.json({ text: answer });
     const data = parseJsonLoose(answer);
     if (extracting) {
@@ -286,14 +348,14 @@ app.post('/api/review/section', asyncH(async (req, res) => {
       'edit (one concrete proposed change with a brief quote from this section). Do not rewrite prose.' },
     { role: 'user', content: context + '\n\nMANUSCRIPT SECTION\n' + passage },
   ];
-  let truncated = false;
-  const args = await prepareCall(settings, 'review', {
-    model: limits.model, messages, format: reviewSectionSchema, signal: controller.signal,
+  const text = await runEditorialCall(settings, 'review', {
+    model: limits.model,
+    messages,
+    format: reviewSectionSchema,
+    signal: controller.signal,
     options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.2 },
-    onStats: stats => { truncated = stats.reason === 'length' || (!stats.reason && stats.generated >= limits.output); },
+    preferLowThink: true,
   });
-  const text = await ollama.chatOnce(args);
-  if (truncated) return res.status(502).json({ error: 'Response cut short. Raise response tokens or use smaller sections.' });
   const report = parseJsonLoose(text);
   const keys = ['recap', 'flow', 'continuity', 'edit'];
   if (!keys.every(k => typeof report?.[k] === 'string') || !report.recap.trim() || !report.flow.trim()) {
@@ -314,14 +376,14 @@ app.post('/api/review/agent-pass', asyncH(async (req, res) => {
   }
   const controller = new AbortController();
   res.once('close', () => controller.abort());
-  let truncated = false;
-  const args = await prepareCall(settings, 'review', {
-    model: limits.model, messages, format: agentPassSchema, signal: controller.signal,
+  const answer = await runEditorialCall(settings, 'review', {
+    model: limits.model,
+    messages,
+    format: agentPassSchema,
+    signal: controller.signal,
     options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.2 },
-    onStats: stats => { truncated = stats.reason === 'length' || (!stats.reason && stats.generated >= limits.output); },
+    preferLowThink: true,
   });
-  const answer = await ollama.chatOnce(args);
-  if (truncated) return res.status(502).json({ error: 'Response cut short. Raise response tokens or use smaller sections.' });
   res.json(validateAgentPass(parseJsonLoose(answer), lens));
 }));
 
@@ -337,14 +399,14 @@ app.post('/api/review/plan-revisions', asyncH(async (req, res) => {
   }
   const controller = new AbortController();
   res.once('close', () => controller.abort());
-  let truncated = false;
-  const args = await prepareCall(settings, 'review', {
-    model: limits.model, messages, format: revisionPlanSchema, signal: controller.signal,
+  const answer = await runEditorialCall(settings, 'review', {
+    model: limits.model,
+    messages,
+    format: revisionPlanSchema,
+    signal: controller.signal,
     options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.25 },
-    onStats: stats => { truncated = stats.reason === 'length' || (!stats.reason && stats.generated >= limits.output); },
+    preferLowThink: true,
   });
-  const answer = await ollama.chatOnce(args);
-  if (truncated) return res.status(502).json({ error: 'Revision plan cut short. Raise response tokens in Settings.' });
   const validIds = (chapters || []).map(c => c.id).filter(Boolean);
   res.json(validateRevisionPlan(parseJsonLoose(answer), validIds));
 }));
@@ -361,11 +423,14 @@ app.post('/api/review/verify', asyncH(async (req, res) => {
   }
   const controller = new AbortController();
   res.once('close', () => controller.abort());
-  const args = await prepareCall(settings, 'review', {
-    model: limits.model, messages, format: verifyRevisionSchema, signal: controller.signal,
+  const answer = await runEditorialCall(settings, 'review', {
+    model: limits.model,
+    messages,
+    format: verifyRevisionSchema,
+    signal: controller.signal,
     options: { num_ctx: limits.context, num_predict: Math.min(limits.output, 1024), temperature: 0.1 },
+    preferNoThink: true,
   });
-  const answer = await ollama.chatOnce(args);
   res.json(validateVerification(parseJsonLoose(answer)));
 }));
 

@@ -23,6 +23,7 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
       const initial = budget(state.settings, task, state.model);
       const box = document.createElement('details');
       box.className = 'model-task';
+      box.dataset.task = task;
       box.innerHTML = '<summary><b></b><span></span></summary>' +
         '<label>Installed model<select></select></label>' +
         '<div class="model-knobs"><label>Context tokens<input type="number" min="2048" step="1" max="1048576"></label>' +
@@ -60,7 +61,9 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
       }
       function modes(selected) {
         think.replaceChildren(new Option('Auto', 'auto'));
+        const hasBoolFalse = (details.thinking || []).includes(false);
         for (const value of details.thinking || []) {
+          if (value === 'off' && hasBoolFalse && selected !== 'off') continue;
           think.add(new Option(value === true ? 'On' : value === false ? 'Off' : String(value), String(value)));
         }
         if (selected !== 'auto' && ![...think.options].some(o => o.value === selected)) {

@@ -128,10 +128,11 @@ export function setupReview({ state, api, flush, edit, toast }) {
     const selected = all.filter(ch => !scope.value || ch.id === scope.value);
     const n = selected.reduce((sum, ch) => sum + chunks(ch).length, 0);
     const lenses = selectedLenses();
+    const thinkText = b.thinking === 'auto' ? 'auto (off for memory)' : b.thinking;
     $('reviewEstimate').textContent = (b.model || 'Choose an Ollama model') + ' · ' +
       n + (n === 1 ? ' section' : ' sections') + ' · up to ' +
       sectionLimit(b) +
-      ' input tokens per section · ' + b.output + ' response tokens';
+      ' input tokens per section · ' + b.output + ' response tokens · thinking: ' + thinkText;
     start.disabled = !n || !localModel(b.model) || !!operation || !lenses.length;
     summarize.disabled = !localModel(b.model) || !all.some(ch => ch.content.trim()) || !!operation;
 

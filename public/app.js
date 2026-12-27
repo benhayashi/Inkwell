@@ -2853,6 +2853,14 @@ function wire() {
   $('modelSelect').onchange = (e) => { state.model = e.target.value; localStorage.setItem('inkwell.model', state.model); profiles.showBudget(); if (state.view === 'review') review.refresh(); };
   // settings
   $('settingsBtn').onclick = $('homeSettings').onclick = openSettings;
+  $('reviewModelSettings').onclick = () => {
+    openSettings();
+    const row = document.querySelector('#modelProfiles .model-task[data-task="review"]');
+    if (row) {
+      row.open = true;
+      row.scrollIntoView({ block: 'center' });
+    }
+  };
   $('homeDatabase').onclick = () => {
     openSettings();
     $('databaseHeading').scrollIntoView({ block: 'start' });

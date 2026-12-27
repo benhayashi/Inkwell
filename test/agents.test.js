@@ -21,7 +21,8 @@ import {
   verifyRevisionMessages,
 } from '../lib/agents.js';
 import { buildWriteMessages } from '../lib/context.js';
-import { taskFor } from '../lib/workflow.js';
+import { resolveAutoThink, taskFor } from '../lib/workflow.js';
+import { budget } from '../public/budget.js';
 import { diffStats, wordDiff } from '../public/diff.js';
 import { collectIncludedFindings, prepareRevisions, runSpecialistDesk } from '../public/editorial.js';
 import { sections } from '../public/review.js';
@@ -275,4 +276,99 @@ test('workflow task routing and HTTP boundary endpoints for agentic review and w
   const secRes = await post('/api/review/section', { model: 'stand-in:latest', context: 'Ctx', passage: 'Wet stones.' });
   assert.equal(secRes.status, 200);
   assert.equal((await secRes.json()).recap, 'Mara arrives.');
+});
+
+test('review budget defaults to 4096, respects higher num_predict, and auto-think suppresses thinking on memory', async (t) => {
+  assert.equal(budget({}, 'review', 'qwen4:latest').output, 4096);
+  assert.equal(budget({ generation: { num_predict: 8192 } }, 'review', 'qwen4:latest').output, 8192);
+  assert.equal(budget({ profiles: { review: { context: 30000, output: 2000, model: 'qwen4:latest', thinking: 'auto' } } }, 'review', 'qwen4:latest').output, 2000);
+
+  const qwen4Info = { thinking: [false, 'off', 'low', 'high', 'xhigh'], defaultThink: 'high' };
+  assert.equal(resolveAutoThink(qwen4Info, { preferNoThink: true }), false);
+  assert.equal(resolveAutoThink(qwen4Info, { preferLowThink: true }), 'low');
+  assert.equal(resolveAutoThink(qwen4Info, {}), undefined);
+
+  const stubPort = await freePort();
+  const appPort = await freePort();
+  const booksDir = await fs.mkdtemp(path.join(os.tmpdir(), 'inkwell-think-'));
+  const chatCalls = [];
+
+  const stub = http.createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'qwen4:latest' }] }));
+    if (req.url === '/api/show') {
+      return res.end(JSON.stringify({
+        capabilities: ['completion', 'thinking'],
+        thinking: { values: qwen4Info.thinking, default: qwen4Info.defaultThink },
+        model_info: { 'general.architecture': 'qwen4exp', 'qwen4exp.context_length': 1048576 },
+      }));
+    }
+    let raw = '';
+    for await (const c of req) raw += c;
+    const body = JSON.parse(raw);
+    chatCalls.push(body);
+    if (body.think !== false) {
+      return res.end(JSON.stringify({
+        message: { role: 'assistant', content: '', thinking: 'long internal reasoning...' },
+        done_reason: 'length',
+        eval_count: 2000,
+      }));
+    }
+    const mem = { summary: 'Mara arrives.', characters: 'Mara', ages: '', locations: 'Harbor', details: 'Map', plot: 'Arrival', style: 'Third past' };
+    return res.end(JSON.stringify({
+      message: { role: 'assistant', content: JSON.stringify(mem) },
+      done_reason: 'stop',
+      eval_count: 180,
+    }));
+  });
+  await new Promise(resolve => stub.listen(stubPort, '127.0.0.1', resolve));
+
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: path.resolve('.'),
+    env: {
+      ...process.env,
+      PORT: String(appPort),
+      INKWELL_HOST: '127.0.0.1',
+      OLLAMA_HOST: `http://127.0.0.1:${stubPort}`,
+      INKWELL_BOOKS: path.join(booksDir, 'books'),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    child.kill();
+    stub.close();
+    await fs.rm(booksDir, { recursive: true, force: true });
+  });
+
+  const base = `http://127.0.0.1:${appPort}`;
+  await waitFor(`${base}/api/models`, child);
+
+  // Under auto mode, /api/review/memory automatically sends think:false for qwen4
+  const memOk = await fetch(`${base}/api/review/memory`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'qwen4:latest', context: 'Chapter 1', passage: 'Mara stepped onto the pier.' }),
+  });
+  assert.equal(memOk.status, 200);
+  assert.equal((await memOk.json()).summary, 'Mara arrives.');
+  assert.equal(chatCalls.at(-1).think, false);
+
+  // If the user explicitly set thinking: 'high' with low output tokens, surface a clear 502 diagnostic
+  const saveRes = await fetch(`${base}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      profiles: { review: { model: 'qwen4:latest', context: 30000, output: 2000, thinking: 'high' } },
+    }),
+  });
+  assert.equal(saveRes.status, 200);
+  const memFail = await fetch(`${base}/api/review/memory`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'qwen4:latest', context: 'Chapter 1', passage: 'Mara stepped onto the pier.' }),
+  });
+  const errText = await memFail.text();
+  assert.equal(memFail.status, 502, errText);
+  const errBody = JSON.parse(errText);
+  assert.match(errBody.error, /thinking consumed/i);
 });
