@@ -1,3 +1,4 @@
+import { setupImport } from './import.js';
 // Inkwell frontend. Vanilla ES modules — no build step, works offline.
 
 import { initPageView, renderPages, syncPageView } from './pageview.js';
@@ -815,11 +816,18 @@ function openDrawer(which) {
   if (already) return;
   el.hidden = false;
   el.classList.add('open');
+  if (which === 'context') {
+    $('ctxBtn').setAttribute('aria-expanded', 'true');
+    const target = $('resumeBtn').hidden ? $('startInterviewBtn') : $('resumeBtn');
+    target.focus({ preventScroll: true });
+  }
   document.body.classList.add('drawered');
   $('scrim').hidden = false;
 }
 
 function closeDrawers() {
+  $('ctxBtn').setAttribute('aria-expanded', 'false');
+  if ($('context').contains(document.activeElement)) $('ctxBtn').focus();
   ['sidebar', 'context'].forEach((id) => $(id).classList.remove('open'));
   document.querySelector('.aipanel')?.classList.remove('open');
   document.body.classList.remove('drawered');
@@ -855,7 +863,13 @@ function renderSidebarBooks() {
 }
 
 async function openBook(id) {
+  const previousId = state.book?.meta.id;
+  state.interviewRequest?.abort();
   state.book = await api('/books/' + id);
+  if (previousId !== id) $('answerInput').value = '';
+  $('skipQBtn').disabled = $('askThisBtn').disabled = $('startInterviewBtn').disabled = false;
+  $('skipQBtn').textContent = 'Skip';
+  clearPlanError('interviewErr');
   localStorage.setItem('inkwell.lastBook', id);
   state.chapterId = chapters()[0]?.id || null;
   $('bookTitleInput').value = state.book.meta.title || '';
@@ -1109,6 +1123,41 @@ function transcriptPairs() {
   return out;
 }
 
+// Reviewing the saved plan should never start generation or submit an answer.
+function toggleResume(open) {
+  $('resumePreview').hidden = !open;
+  $('resumeBtn').setAttribute('aria-expanded', String(open));
+  if (!open) return;
+
+  const plan = state.book.plan;
+  const question = pendingQuestion();
+  const suggested = plan.suggested?.question;
+  const count = transcriptPairs().length;
+  const progress = count + (count === 1 ? ' answer saved' : ' answers saved');
+  if (question) {
+    $('resumeStep').textContent = progress + ' · Awaiting your answer';
+    $('resumeQuestion').textContent = question;
+    $('resumeContinue').textContent = 'Continue answering';
+  } else if (suggested) {
+    $('resumeStep').textContent = progress + ' · Suggested question';
+    $('resumeQuestion').textContent = suggested;
+    $('resumeContinue').textContent = 'Review or skip question';
+  } else {
+    $('resumeStep').textContent = progress;
+    $('resumeQuestion').textContent = 'Ask your selected model for the next question, or use your saved answers to build the outline.';
+    $('resumeContinue').textContent = 'Go to question controls';
+  }
+}
+
+function continueInterview() {
+  toggleResume(false);
+  const target = pendingQuestion() ? $('answerInput')
+    : state.book.plan.suggested?.question ? $('askThisBtn') : $('startInterviewBtn');
+  $('transcript').scrollTop = $('transcript').scrollHeight;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'center' });
+}
+
 function renderContext() {
   if (!state.book) return;
   const plan = state.book.plan || { messages: [], suggested: null };
@@ -1121,6 +1170,8 @@ function renderContext() {
   $('transcript').scrollTop = $('transcript').scrollHeight;
 
   const pending = msgs.length > 0 && msgs.at(-1).role === 'assistant';
+  toggleResume(false);
+  $('resumeBtn').hidden = !msgs.length && !plan.suggested?.question;
   $('answerBox').hidden = !pending;
   $('speakQBtn').hidden = !pending || !voice.canSpeak();
 
@@ -1204,26 +1255,39 @@ async function askNext() {
   clearPlanError('interviewErr');
   if (!ensureModel('interviewErr', askNext)) return;
   const btn = $('startInterviewBtn');
-  const wasHidden = btn.hidden;
-  if (!wasHidden) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Thinking…'; }
+  const book = state.book;
+  const request = new AbortController();
+  state.interviewRequest = request;
+  btn.disabled = true;
+  $('skipQBtn').disabled = $('askThisBtn').disabled = true;
+  $('resumeBtn').hidden = true;
+  toggleResume(false);
+  btn.innerHTML = '<span class="spin"></span> Thinking…';
+  $('skipQBtn').textContent = 'Thinking…';
   try {
     const m = state.book.meta;
     const data = await api('/plan/next-question', {
-      method: 'POST',
+      method: 'POST', signal: request.signal,
       body: {
         model: state.model, premise: m.premise, genre: m.genre, pov: m.pov, tense: m.tense,
         transcript: state.book.plan.messages, kind: m.kind,
       },
     });
+    if (state.book !== book || request.signal.aborted) return;
     if (!data.question) throw new Error('The model returned an empty question — try a more capable model.');
     state.book.plan.suggested = data;
     await savePlan();
-    renderContext();
+    if (state.book === book) renderContext();
   } catch (e) {
-    showPlanError('interviewErr', e, askNext);
+    if (!request.signal.aborted && state.book === book) showPlanError('interviewErr', e, askNext);
   } finally {
+    if (state.interviewRequest !== request) return;
+    state.interviewRequest = null;
+    $('skipQBtn').disabled = $('askThisBtn').disabled = false;
+    $('skipQBtn').textContent = 'Skip';
     btn.disabled = false;
-    btn.textContent = state.book.plan.messages.length ? 'Ask another question' : 'Start the interview';
+    if (state.book === book) $('resumeBtn').hidden = !book.plan.messages.length && !book.plan.suggested?.question;
+    btn.textContent = state.book?.plan.messages.length ? 'Ask another question' : 'Start the interview';
   }
 }
 
@@ -1247,22 +1311,26 @@ function ensureModel(errEl, retry) {
 }
 
 async function askThis() {
-  const suggestion = state.book.plan.suggested;
+  const book = state.book;
+  const suggestion = book.plan.suggested;
   const q = suggestion?.question;
   if (!q) return;
   state.book.plan.messages.push({ role: 'assistant', content: q, probing: storyDimension(suggestion.probing) || suggestion.probing || '' });
   state.book.plan.suggested = null;
   await savePlan();
+  if (state.book !== book) return;
   renderContext();
   $('answerInput').focus();
 }
 
 async function sendAnswer() {
+  const book = state.book;
   const v = $('answerInput').value.trim();
-  if (!v) return;
+  if (!v || !pendingQuestion()) return;
   state.book.plan.messages.push({ role: 'user', content: v });
   $('answerInput').value = '';
   await savePlan();
+  if (state.book !== book) return;
   renderContext();
   askNext();
 }
@@ -1808,20 +1876,48 @@ function renderWrite() {
 
 function updateWordcount() { $('wordcount').textContent = nf(wc($('editor').value)) + ' words'; }
 
-const saveChapterDebounced = debounce(async () => {
+// Capture edits while the editor still belongs to this chapter. Each chapter
+// has its own timer so typing in the next one cannot cancel this save.
+const chapterSaves = new WeakMap();
+const bookWrites = new WeakMap();
+function saveChapterDebounced() {
+  const book = state.book;
   const ch = currentChapter();
   if (!ch) return;
   ch.content = $('editor').value;
   ch.title = $('ed-chapter-title').value;
   $('saveState').textContent = 'saving…';
+
+  if (!chapterSaves.has(ch)) {
+    chapterSaves.set(ch, debounce(() => {
+      // Serialize chapter saves because titles share the book's outline file.
+      const previous = bookWrites.get(book) || Promise.resolve();
+      bookWrites.set(book, previous.then(() => saveChapter(book, ch)));
+    }, 900));
+  }
+  chapterSaves.get(ch)();
+}
+
+async function saveChapter(book, ch) {
+  const { title, content } = ch;
   try {
-    await api(`/books/${state.book.meta.id}/chapters/${ch.id}`, { method: 'PUT', body: { content: ch.content } });
-    await api(`/books/${state.book.meta.id}/outline`, { method: 'PUT', body: { acts: acts(), chapters: chapters().map(stripContent) } });
-    $('saveState').textContent = 'saved ✓';
+    await api('/books/' + book.meta.id + '/chapters/' + ch.id, {
+      method: 'PUT', body: { content },
+    });
+    await api('/books/' + book.meta.id + '/outline', {
+      method: 'PUT', body: { acts: book.outline.acts, chapters: book.outline.chapters.map(stripContent) },
+    });
+    if (book !== state.book) return;
+    if (ch === currentChapter() && title === ch.title && content === ch.content) {
+      $('saveState').textContent = 'saved ✓';
+    }
     renderChapterRail();
     if (state.view === 'pages') renderPages();
-  } catch { $('saveState').textContent = 'save failed'; }
-}, 900);
+  } catch {
+    if (book === state.book && ch === currentChapter()) $('saveState').textContent = 'save failed';
+    toast('Could not save ' + title + '. Check your connection and retry.', 'err');
+  }
+}
 
 async function addChapter() {
   const list = chapters().map(stripContent);
@@ -2264,6 +2360,16 @@ const doExport = () => { window.location = '/api/books/' + state.book.meta.id + 
 //  WIRING
 // ============================================================
 function wire() {
+  setupImport({
+    api,
+    selectedModel: () => state.models.find(m => m.name === state.model && !isCloud(m.name))?.name,
+    onCreated: async (id) => {
+      state.mapMode = 'list';
+      await loadLibrary();
+      await openBook(id);
+    },
+    onError: (message) => toast(message, 'err'),
+  });
   els('.railbtn').forEach((b) => (b.onclick = () => go(b.dataset.nav)));
   els('#seg button').forEach((b) => (b.onclick = () => go(b.dataset.seg)));
   $('modelSelect').onchange = (e) => { state.model = e.target.value; localStorage.setItem('inkwell.model', state.model); };
@@ -2469,7 +2575,8 @@ function wire() {
   $('answerInput').addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); sendAnswer(); }
   });
-  $('resumeBtn').onclick = () => { $('transcript').scrollTop = $('transcript').scrollHeight; $('answerInput')?.focus(); };
+  $('resumeBtn').onclick = () => toggleResume($('resumePreview').hidden);
+  $('resumeContinue').onclick = continueInterview;
 
   // voice
   $('micBtn').onclick = toggleMic;

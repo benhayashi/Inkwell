@@ -1,3 +1,5 @@
+import { validManuscript, extractionMessages, validAnalysis } from './lib/manuscript.js';
+import { PASSAGE_SIZE, localModel } from './public/manuscript.js';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -118,6 +120,44 @@ app.post('/api/settings/reset', asyncH(async (_req, res) => res.json(store.redac
 app.get('/api/books', asyncH(async (_req, res) => res.json({ books: await store.listBooks() })));
 
 app.post('/api/books', asyncH(async (req, res) => res.json(await store.createBook(req.body || {}))));
+
+app.post('/api/books/import', asyncH(async (req, res) => {
+  const { title, chapters } = req.body || {};
+  if (!validManuscript(title, chapters)) {
+    return res.status(400).json({ error: 'Check the book title, chapter titles and manuscript text.' });
+  }
+  res.status(201).json(await store.importBook(title.trim(), chapters));
+}));
+
+app.post('/api/plan/extract', asyncH(async (req, res) => {
+  const { model, passage } = req.body || {};
+  if (!localModel(model) || typeof passage !== 'string' || !passage.trim() || passage.length > PASSAGE_SIZE) {
+    return res.status(400).json({ error: 'Select a local Ollama model and a valid passage.' });
+  }
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  res.once('close', stop);
+  const timer = setTimeout(stop, 180_000);
+  let text;
+  try {
+    text = await ollama.chatOnce({
+      model, messages: extractionMessages(passage), format: 'json', signal: controller.signal,
+      options: { ...await planOptions(), temperature: 0.1, num_predict: 1024 },
+    });
+  } catch (error) {
+    if (res.destroyed) return;
+    if (!controller.signal.aborted) throw error;
+    return res.status(504).json({ error: 'Ollama took over three minutes on this section.' });
+  } finally {
+    clearTimeout(timer);
+    res.off('close', stop);
+  }
+  const result = parseJsonLoose(text);
+  if (!validAnalysis(result)) {
+    return res.status(502).json({ error: 'The model returned an invalid outline. Retry or enter the notes manually.' });
+  }
+  res.json({ summary: result.summary.trim(), beats: result.beats.map(b => b.trim()) });
+}));
 
 app.get('/api/books/:id', asyncH(async (req, res) => {
   const book = await store.getBook(req.params.id);

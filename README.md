@@ -96,6 +96,28 @@ Built as a smarter, personal alternative to Sudowrite. The difference is the
 - **Everything is a file** — each book is a folder of Markdown + JSON on disk.
   Portable, backup-able, git-able.
 
+## Bring in an existing manuscript
+
+In **Home → Import manuscript**, choose a UTF-8 text or Markdown file (up to 4 MB and
+500 chapters). Use numbered chapter lines such as `Chapter 1: Departure` or Markdown
+headings such as `## Departure`. Check the preview for accidental breaks. If a story
+has no headings, choose **Keep as one chapter**. The importer treats headings as titles
+and preserves the prose as plain text with normalized line endings.
+
+**Extract outline** sends the draft to the selected Ollama model one section at a
+time. Long chapters use multiple sections, each up to 6,000 characters. Review the
+summaries and story beats against the source text. You can edit them, stop extraction,
+and resume it while the preview is open. Changing chapter breaks clears the preview.
+Manual import works without a model.
+
+**Create new book** saves a separate copy in reading order under one act and opens
+the outline list. To rewrite or expand a passage, open its chapter in Write, select
+the passage and review the suggested text before accepting it.
+
+In the interview panel, **Resume interview** shows the number of saved answers and
+the pending or suggested question. Continue to the appropriate control to answer,
+review the suggestion or request another question.
+
 ## The guide
 
 There's a full illustrated guide — how the interview works, how the memory engine keeps

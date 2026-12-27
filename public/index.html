@@ -46,7 +46,6 @@
       </div>
       <div class="spacer"></div>
       <div class="modelpill"><span class="health" id="health">●</span><select id="modelSelect"></select></div>
-      <button class="iconbtn mobonly" id="ctxBtn" title="Interview panel" aria-label="Interview panel" hidden>💡</button>
       <button class="btn ghost" id="exportBtn" hidden>Export EPUB</button>
       <a class="iconbtn guidebtn" href="guide.html" target="_blank" rel="noopener" title="The Inkwell guide" aria-label="The Inkwell guide">?</a>
       <button class="iconbtn" id="settingsBtn" title="Settings">
@@ -84,7 +83,10 @@
         <!-- LIBRARY -->
         <section class="view" id="view-home" hidden>
           <div class="pane">
-            <div class="pane-head"><h1>Your books</h1></div>
+            <div class="pane-head">
+              <h1>Your books</h1>
+              <button class="btn gold-ghost" id="importBtn">Import manuscript</button>
+            </div>
             <div class="libgrid">
               <div id="libList" class="libcards"></div>
               <div class="card newbook">
@@ -129,7 +131,10 @@
           <div class="pane">
             <div class="pane-head">
               <div>
-                <h1>Outline</h1>
+                <div class="outline-title">
+                  <h1>Outline</h1>
+                  <button class="chipbtn" id="ctxBtn" aria-expanded="false" aria-controls="context" title="Interview panel" aria-label="Interview panel" hidden>Interview</button>
+                </div>
                 <div class="submeta" id="outlineMeta">No chapters yet</div>
               </div>
               <div class="head-actions">
@@ -349,17 +354,22 @@
       <aside class="context" id="context">
         <div class="ctxcard">
           <div class="ctxhead">
-          <div><span class="eyebrow">Story compass</span><h3>Shape the whole idea</h3></div>
-          <button class="chipbtn" id="speakQBtn" title="Read the question aloud" hidden>🔊 Read</button>
-          <button class="chipbtn" id="resumeBtn">▤ Resume</button>
-        </div>
+            <div><span class="eyebrow">Story compass</span><h3>Shape the whole idea</h3></div>
+            <button class="chipbtn" id="resumeBtn" aria-expanded="false" aria-controls="resumePreview" hidden>Resume interview</button>
+          </div>
+          <div id="resumePreview" class="sq-card" hidden>
+            <strong id="resumeStep"></strong>
+            <p id="resumeQuestion"></p>
+            <button id="resumeContinue" class="btn gold-ghost sm"></button>
+          </div>
           <div class="story-compass" id="storyCompass" aria-label="Interview coverage"></div>
           <div class="compass-status" id="storyCompassStatus"></div>
           <div class="transcript" id="transcript"></div>
 
           <div class="answerbox" id="answerBox" hidden>
-            <textarea id="answerInput" rows="3" placeholder="Your answer…"></textarea>
+            <textarea id="answerInput" aria-label="Your interview answer" rows="3" placeholder="Your answer…"></textarea>
             <div class="voicerow">
+              <button class="chipbtn" id="speakQBtn" title="Read the question aloud" hidden>Read aloud</button>
               <button class="micbtn" id="micBtn" title="Answer out loud" aria-label="Answer out loud" hidden>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
                 <span id="micLabel">Speak</span>
@@ -630,6 +640,38 @@
 <div id="pv-print"></div>
 
 <div class="toast" id="toast" hidden></div>
+<dialog id="importDialog" class="modal" aria-labelledby="importHeading">
+  <div class="modal-head">
+    <h2 id="importHeading">Import manuscript</h2>
+    <button class="iconbtn" id="importClose" aria-label="Close import">✕</button>
+  </div>
+  <div class="modal-body">
+    <fieldset id="importSource">
+      <label>UTF-8 text or Markdown · up to 4 MB
+        <input type="file" id="importFile" accept=".txt,.md,.markdown,text/plain,text/markdown">
+      </label>
+      <label>Book title<input id="importTitle" required></label>
+      <label>Chapter breaks
+        <select id="importMode">
+          <option value="auto">Detect chapters or Markdown headings</option>
+          <option value="markdown">All Markdown headings</option>
+          <option value="single">Keep as one chapter</option>
+        </select>
+      </label>
+    </fieldset>
+    <div class="setsec">
+      <p class="sethint" id="importHint"></p>
+      <button class="btn ghost" id="extractBtn" disabled>Extract outline</button>
+      <p id="importStatus" role="status" aria-live="polite"></p>
+    </div>
+    <div id="importPreview"></div>
+  </div>
+  <div class="modal-foot">
+    <button class="btn ghost" id="importCancel">Cancel</button>
+    <button class="btn primary" id="importSave" disabled>Create new book</button>
+  </div>
+</dialog>
+
 <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -647,9 +647,18 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--v
   border: none; font-size: 22px; cursor: pointer; box-shadow: 0 8px 26px rgba(0,0,0,.5);
 }
 
+#ctxBtn { display: none; }
 @media (max-width: 1200px) {
   .workspace { grid-template-columns: 240px 1fr; }
-  .context { display: none; }
+  .context {
+    display: flex; position: fixed; top: 0; bottom: 0; right: 0; z-index: 47;
+    width: min(360px, 92vw); transform: translateX(101%);
+  }
+  .context.open { transform: none; }
+  .outline-title { display: flex; gap: 12px; justify-content: space-between; align-items: center; }
+  #ctxBtn { display: inline-flex; align-items: center; min-height: 36px; }
+  .context:not(.open) { visibility: hidden; }
+  .topbar { overflow-x: auto; min-width: 0; scrollbar-width: none; }
   .stats { grid-template-columns: repeat(3, 1fr); }
 }
 
@@ -895,3 +904,32 @@ html[data-theme="parchment"] ::-webkit-scrollbar-thumb { background:#b8a486; bor
   .theme-grid { grid-template-columns:1fr; }
   .story-compass { gap:4px; }
 }
+
+#context .ctxhead { flex-wrap: wrap; gap: 8px; }
+#context .sq-actions { flex-wrap: wrap; gap: 8px; }
+#resumePreview { margin-bottom: 14px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#resumeQuestion { margin: 6px 0 10px; }
+#resumeBtn, #speakQBtn { white-space: nowrap; min-height: 32px; }
+#resumeBtn[aria-expanded="true"] { border-color: var(--gold); color: var(--gold); }
+
+#view-home .pane-head { flex-wrap: wrap; gap: 10px; }
+#importDialog:not([open]) { display: none; }
+#importDialog { color: var(--ink); padding: 0; max-height: 92dvh; width: min(680px, 96vw); }
+#importDialog::backdrop { background: rgba(4,5,8,.72); }
+#importSource { border: 0; margin: 0; padding: 0; min-width: 0; }
+#importDialog label { display: block; margin: 12px 0; font-size: 13px; }
+#importDialog :is(input, textarea, select) {
+  display: block; width: 100%; margin-top: 5px; background: var(--bg);
+  color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 9px; font: inherit;
+}
+#importDialog .modal-foot { flex-wrap: wrap; justify-content: space-between; }
+#importDialog .modal-head, #importDialog .modal-foot { flex-shrink: 0; }
+#importStatus { margin: 10px 0 0; color: var(--gold); font-size: 13px; overflow-wrap: anywhere; }
+#importPreview details { padding: 12px 0; border-bottom: 1px solid var(--line); }
+#importPreview summary { cursor: pointer; color: var(--ink); overflow-wrap: anywhere; font-size: 14px; }
+#importPreview pre { color: var(--ink-dim); white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.6 var(--serif); max-height: 12rem; overflow-y: auto; }
+
+#importDialog .modal-body { min-height: 0; }
+#importDialog button { min-height: 36px; }
+#importDialog :is(input, textarea, select):focus { border-color: var(--gold); }
+#importDialog textarea { resize: vertical; }

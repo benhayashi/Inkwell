@@ -56,6 +56,10 @@ test('captured provider requests prove the interview and writing context cross t
       res.setHeader('Content-Type', 'application/x-ndjson');
       return res.end(JSON.stringify({ message: { role: 'assistant', content: 'The harbor moved overnight.' }, done: true }) + '\n');
     }
+    if (body.messages[0].content.includes('existing manuscript')) {
+      const outline = { summary: 'The tide turns.', beats: ['The water rises.'] };
+      return res.end(JSON.stringify({ message: { content: JSON.stringify(outline) } }));
+    }
     interviewCalls += 1;
     const suggestion = interviewCalls === 1
       ? { question: 'What else does Mara want from restoring her name?', probing: 'character' }
@@ -139,6 +143,20 @@ test('captured provider requests prove the interview and writing context cross t
   assert.match(writeRequest.messages[1].content, /only she remembers the old coast/);
   assert.match(writeRequest.messages[1].content, /# CURRENT CHAPTER: The Missing Harbor/);
   assert.match(writeRequest.messages[1].content, /# TEXT IMMEDIATELY BEFORE/);
+
+  const extract = model => fetch(base + '/api/plan/extract', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, passage: 'The water rises.' }),
+  });
+  const before = captured.length;
+  assert.equal((await extract('cloud:example')).status, 400);
+  assert.equal((await extract('writer:7b-cloud')).status, 400);
+  assert.equal(captured.length, before);
+  const analysis = await extract('stand-in:latest');
+  assert.equal(analysis.status, 200);
+  assert.deepEqual(await analysis.json(), { summary: 'The tide turns.', beats: ['The water rises.'] });
+  assert.equal(captured.at(-1).messages.at(-1).content, 'The water rises.');
+  assert.equal(captured.at(-1).format, 'json');
 });
 
 test('the API rejects a plausible question that violates the interview result contract', async (t) => {
