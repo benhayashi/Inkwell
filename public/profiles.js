@@ -82,7 +82,7 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
           details.loadedContext && nf(details.loadedContext) + ' loaded',
           details.vram && gib(details.vram) + ' in VRAM'];
         readout.textContent = facts.filter(Boolean).join(' · ') || error || 'Inspecting model…';
-        const mode = p.thinking !== 'auto' && !details.thinking?.some(v => String(v) === p.thinking);
+        const mode = p.thinking !== 'auto' && details.thinking && !details.thinking.some(v => String(v) === p.thinking);
         const problem = limits.error || (mode && 'Choose an available thinking mode.') ||
           (details.chat === false && 'Select a text generation model.') ||
           (!context.checkValidity() || !output.checkValidity() || !p.output || !p.context ? 'Check token values.' : '');
@@ -188,22 +188,34 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
   const safe = fn => async () => {
     try { await fn(); } catch (e) { toast(e.message, 'err'); }
   };
-  for (const scope of ['settings', 'library']) {
+  function download(blob, name) {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = name.replace(/[\\/:*?"<>|]/g, '_');
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
+  for (const single of [true, false]) {
+    $(single ? 'textChapter' : 'textBook').onclick = safe(async () => {
+      const { outline, meta } = state.book;
+      const chapter = outline.chapters.find(ch => ch.id === $('textChoice').value);
+      const text = single ? chapter.content : outline.chapters.map(ch => ch.title + '\n\n' + ch.content).join('\n\n\n');
+      download(new Blob([text], { type: 'text/plain;charset=utf-8' }), (single ? chapter.title : meta.title) + '.txt');
+    });
+  }
+  for (const scope of ['settings', 'library', 'book']) {
     $('backup-' + scope).onclick = safe(async () => {
       await flush();
-      const response = await fetch('/api/backup?scope=' + scope);
+      const id = scope === 'book' ? '&id=' + encodeURIComponent(state.book.meta.id) : '';
+      const response = await fetch('/api/backup?format=sqlite&scope=' + scope + id);
       if (!response.ok) throw new Error((await response.json()).error);
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(await response.blob());
-      link.download = 'inkwell-' + scope + '.inkwell';
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      download(await response.blob(), (id ? state.book.meta.title : 'inkwell-' + scope) + '.sqlite');
     });
   }
   $('restoreBackup').onclick = safe(async () => {
     const file = $('backupFile').files[0];
     if (!file) return toast('Choose an Inkwell backup first.', 'err');
-    if (!confirm('Restore saved settings and reload Inkwell? A full restore needs an empty library. Cloud access will be disabled.')) return;
+    if (!confirm('Import and reload? Books are added as copies. Settings or library imports replace preferences and disable cloud access.')) return;
     await flush();
     const response = await fetch('/api/backup/restore', {
       method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,

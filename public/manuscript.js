@@ -61,3 +61,33 @@ export function passages(text) {
   }
   return parts;
 }
+
+// Open WebUI exports either one chat or an array of saved chats. Walk only
+// the active branch so alternative generations never appear twice.
+export function chatDrafts(data) {
+  const drafts = [];
+  for (const record of Array.isArray(data) ? data : [data]) {
+    const chat = record?.chat ?? record;
+    const history = chat?.history;
+    let replies = chat?.messages;
+    if (history?.messages && history.currentId) {
+      replies = [];
+      const seen = new Set();
+      let id = history.currentId;
+      while (id && !seen.has(id) && Object.hasOwn(history.messages, id)) {
+        seen.add(id);
+        const item = history.messages[id];
+        replies.push(item);
+        id = item.parentId;
+      }
+      replies.reverse();
+    }
+    if (!Array.isArray(replies)) continue;
+    const text = replies.filter(m => m?.role === 'assistant' && typeof m.content === 'string')
+      .map(m => m.content.replace(/<(?:think|details\b[^>]*\btype=["']reasoning["'][^>]*)>[\s\S]*?(?:<\/(?:think|details)>|$)/gi, '').trim())
+      .filter(Boolean).join('\n\n');
+    if (text) drafts.push({ title: String(chat.title || record.title || 'Imported chat'), text });
+  }
+  if (!drafts.length) throw new Error('No assistant replies in this chat export.');
+  return drafts;
+}

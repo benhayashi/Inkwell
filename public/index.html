@@ -49,9 +49,9 @@
       <div class="spacer"></div>
       <div class="modelpill"><span class="health" id="health">●</span><select id="modelSelect"></select></div>
       <button class="btn ghost sm" id="saveBook" title="Save current work (Ctrl or Cmd + S)" hidden>Save</button>
-      <button class="btn ghost" id="exportBtn" hidden>Export EPUB</button>
+      <button class="btn ghost" id="exportBtn" hidden>Export</button>
       <a class="iconbtn guidebtn" href="guide.html" target="_blank" rel="noopener" title="The Inkwell guide" aria-label="The Inkwell guide">?</a>
-      <button class="iconbtn" id="settingsBtn" title="Settings">
+      <button class="iconbtn" id="settingsBtn" aria-label="Settings" title="Settings">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1A1.7 1.7 0 008.9 19a1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1A1.7 1.7 0 004.6 8.9a1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
       </button>
     </header>
@@ -87,8 +87,11 @@
         <section class="view" id="view-home" hidden>
           <div class="pane">
             <div class="pane-head">
-              <h1>Your books</h1>
-              <button class="btn gold-ghost" id="importBtn">Import manuscript</button>
+              <div><h1>Your books</h1><div class="submeta">Open a draft or start a new project.</div></div>
+              <div class="backup-buttons">
+              <button class="btn ghost" id="homeSettings">Settings</button>
+              <button class="btn ghost" id="homeDatabase">Import database</button>
+              <button class="btn gold-ghost" id="importBtn">Import manuscript</button></div>
             </div>
             <div class="libgrid">
               <div id="libList" class="libcards"></div>
@@ -284,15 +287,26 @@
                 </label>
                 <div class="review-fields">
                   <label>Review scope<select id="reviewScope"></select></label>
-                  <label>Section size in tokens<input type="number" id="reviewSize" min="128" max="12000" required></label>
+                  <label>Section size in tokens<input type="number" id="reviewSize" min="128" max="131072" required></label>
                 </div>
                 <p class="sethint" id="reviewEstimate"></p>
-                <p class="sethint">Each section uses your brief, the story bible, a condensed outline and earlier recaps. Stop between calls or resume saved work. Editing a passage requires your approval.</p>
-                <button class="btn primary" id="reviewRun">Review or resume</button>
+                <p class="sethint">First, summarize every chapter and track changes across the book. Review and revision reuse these summaries automatically.</p>
+                <div class="backup-buttons">
+                  <button class="btn ghost" id="memoryRun">Build story memory</button>
+                  <button class="btn primary" id="reviewRun">Review or resume</button>
+                </div>
+                <details class="report" id="rewritePanel">
+                  <summary>Revise from my notes</summary>
+                  <label>Changes to make in the selected scope<textarea rows="3" id="revisionBrief" maxlength="2000" placeholder="Change the ship’s name to Meridian. Keep the narrator’s dry humor."></textarea></label>
+                  <p class="sethint" id="revisionEstimate"></p>
+                  <button class="btn gold-ghost" id="revisionRun">Prepare revisions</button>
+                </details>
               </fieldset>
-              <button class="btn ghost" id="reviewStop" hidden>Stop review</button>
+              <button class="btn ghost" id="reviewStop" hidden>Stop</button>
               <p id="reviewStatus" role="status"></p>
             </div>
+            <div id="revisionList"></div>
+            <div id="memoryList"></div>
             <div id="reviewList"></div>
           </div>
         </section>
@@ -370,8 +384,11 @@
         <!-- EXPORT -->
         <section class="view" id="view-export" hidden>
           <div class="pane narrow">
-            <div class="pane-head"><div><h1>Export</h1><div class="submeta">Ready for Kindle Direct Publishing.</div></div></div>
+            <div class="pane-head"><div><h1>Export</h1><div class="submeta">Download the current draft or move the project to another studio.</div></div></div>
             <div class="card">
+              <div class="exportrow"><div><h3>Manuscript</h3><p class="submeta">All chapters in reading order, with headings.</p></div><button class="btn primary" id="textBook">Download .txt</button></div>
+              <div class="exportrow"><div><h3>Single chapter</h3><label><select id="textChoice" aria-label="Chapter to download"></select></label></div><button class="btn ghost" id="textChapter">Download chapter .txt</button></div>
+              <div class="exportrow"><div><h3>Book database</h3><p class="submeta">Drafts, notes, outline, reviews and artwork. Import as a new copy from Home.</p></div><button class="btn ghost" id="backup-book">Export book .sqlite</button></div>
               <div class="exportrow"><div><h3>EPUB</h3><p class="submeta">Reflowable ebook with title page, table of contents and scene breaks. Upload straight to KDP.</p></div><button class="btn primary" id="exportEpubBtn">Download .epub</button></div>
             </div>
             <div class="exportstats" id="exportStats"></div>
@@ -516,27 +533,29 @@
         <div class="setrow slider"><span>Temperature</span><input type="range" id="set-temp" min="0" max="1.5" step="0.05"><output id="out-temp"></output></div>
         <div class="setrow slider"><span>Top-p</span><input type="range" id="set-topp" min="0.1" max="1" step="0.05"><output id="out-topp"></output></div>
         <div class="setrow slider"><span>Repeat penalty</span><input type="range" id="set-rep" min="1" max="1.5" step="0.02"><output id="out-rep"></output></div>
-        <div class="setrow slider"><span>Context window <em>(tokens)</em></span><input type="range" id="set-ctx" min="2048" max="131072" step="1024"><output id="out-ctx"></output></div>
-        <div class="setrow slider"><span>Response length <em>(tokens)</em></span><input type="range" id="set-pred" min="200" max="16400" step="50"><output id="out-pred"></output></div>
+        <div class="setrow slider"><span>Context window <em>(tokens)</em></span><input type="number" required id="set-ctx" min="2048" max="1048576"><output id="out-ctx"></output></div>
+        <div class="setrow slider"><span>Response length <em>(tokens)</em></span><input type="number" required id="set-pred" min="128" max="131072"><output id="out-pred"></output></div>
       </section>
 
       <section class="setsec">
         <h3>Models by task</h3>
+        <label class="setrow">Default section size in tokens<input id="set-chunk" type="number" required min="128" max="131072"></label>
+        <p class="sethint">Used for import, chapter summaries and new reviews. The available context may reduce this size. Additional Ollama servers appear as server::model. Configure them with INKWELL_OLLAMA_ENDPOINTS.</p>
         <p class="sethint">Choose an installed Ollama model for each job. Edits here override the general generation limits for that task. Save settings to apply them across books.</p>
         <div id="modelProfiles"></div>
         <p class="sethint">The context includes instructions, story memory, input and response. Estimates use English prose and reserve a third of the response for possible thinking unless disabled. Actual speed and usable context depend on the model, cache and GPU load.</p>
         <button class="btn ghost sm" id="resetProfiles">Use general defaults for all tasks</button>
       </section>
       <section class="setsec">
-        <h3>Backup &amp; restore</h3>
+        <h3 id="databaseHeading">Database &amp; restore</h3>
         <p class="sethint">Save settings before exporting. Library backups include books, notes, reviews, assets and settings. Cloud API keys and downloaded models stay on this machine.</p>
         <div class="backup-buttons">
           <button class="btn ghost sm" id="backup-settings">Export settings</button>
-          <button class="btn ghost sm" id="backup-library">Export library</button>
+          <button class="btn ghost sm" id="backup-library">Export library .sqlite</button>
         </div>
-        <label>Restore a backup<input type="file" id="backupFile" accept=".inkwell"></label>
-        <button class="btn ghost sm" id="restoreBackup">Restore &amp; reload</button>
-        <p class="sethint">A full restore requires an empty library. A settings backup replaces saved preferences only. Cloud access starts disabled after restore.</p>
+        <label>Import a book, library or settings<input type="file" id="backupFile" accept=".sqlite,.db,.inkwell"></label>
+        <button class="btn ghost sm" id="restoreBackup">Import &amp; reload</button>
+        <p class="sethint">A book imports as a new copy. A full database requires an empty library. Use only trusted files. A settings backup replaces saved preferences only. Cloud access starts disabled after restore.</p>
       </section>
 
       <section class="setsec">
@@ -695,9 +714,10 @@
   </div>
   <div class="modal-body">
     <fieldset id="importSource">
-      <label>Text, Markdown or DOCX · up to 4 MB
-        <input type="file" id="importFile" accept=".txt,.docx,.md,.markdown,text/plain,text/markdown">
+      <label>Text, Markdown, DOCX or Open WebUI chat JSON · up to 4 MB
+        <input type="file" id="importFile" accept=".txt,.docx,.json,.md,.markdown,text/plain,text/markdown">
       </label>
+      <label hidden id="chatLabel">Open WebUI conversation · assistant replies only<select id="chatChoice"></select></label>
       <label>Or paste text or Markdown<textarea id="importPaste" rows="3" placeholder="Paste a draft, then preview the chapters"></textarea></label>
       <button class="btn ghost sm" id="previewPaste">Preview pasted text</button>
       <label>Book title<input id="importTitle" required></label>

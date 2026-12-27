@@ -1,16 +1,58 @@
-# 🖋️ Inkwell
+# Inkwell
 
-Your own local, private AI writing studio for novels, short stories and picture books. Runs entirely
-on your machine against your own [Ollama](https://ollama.com) models — no API keys,
-no per-word cost, nothing leaves your computer. Exports **KDP-ready EPUB** for Kindle.
+A local writing studio for planning, drafting and revising long fiction. This edition builds on [Joshua Opel’s Inkwell](https://github.com/joshuaopel/inkwell) under the [MIT license](LICENSE). Open Home to configure models, write offline, import a manuscript or restore a database. Ollama is required only for local AI generation.
 
-Built by **[Joshua Opel](https://github.com/joshuaopel)** at **Bowler Hat Studio**, and
-given away. MIT licensed, no accounts, no paid tier, no "open core" with the good parts
-behind a wall — because the tools sold to novelists are rented, metered, and pointed at
-someone else's server, and they shouldn't be.
+## Run the published Docker image
 
-Built as a smarter, personal alternative to Sudowrite. The difference is the
-**scaffolding around the model**:
+Use [compose.registry.yaml](compose.registry.yaml) for a Docker Compose stack. Use [compose.yaml](compose.yaml) to build from the checkout. Choose one per data directory. The published image targets Linux on x86-64.
+
+~~~sh
+mkdir -p data
+docker compose -f compose.registry.yaml pull
+docker compose -f compose.registry.yaml up -d --wait
+~~~
+
+Open [Inkwell on this computer](http://127.0.0.1:4322). To update, repeat both commands. Every push to main runs tests, starts a test container and publishes `ghcr.io/benhayashi/inkwell:latest` plus `sha-<full commit hash>`. To pin or roll back, set `INKWELL_TAG` in .env and repeat both commands. Keep a database export before switching versions. If GHCR requires sign-in, use `docker login ghcr.io` with an account that can read the package and a token with read:packages permission.
+
+Copy [.env.example](.env.example) to .env for overrides. Use an absolute writable directory for INKWELL_DATA when deploying through a stack manager. The default bind address is loopback. Inkwell has no account or login screen. Keep it on a trusted machine. Do not expose port 4321 directly to the internet.
+
+### Model routing
+
+The primary model server uses INKWELL_OLLAMA_URL in Compose or OLLAMA_HOST with npm. To add servers, set a comma-separated list of trusted names and base URLs, then recreate the container.
+
+~~~ini
+INKWELL_OLLAMA_ENDPOINTS=desk=http://192.168.1.20:11434,gpu=http://192.168.1.21:11434
+~~~
+
+Pick `desk::model` or `gpu::model` in the top bar or **Settings → Models by task**. Only the model name is sent to that runner. Each task can use different context, response and thinking settings. Use **Default section size** to control import, automatic summaries and new reviews. The Review panel overrides the section size for that book. Effective sizes adapt to context and rewrite output space. Names are portable across machines. The endpoint addresses stay with the deployment. The connection indicator checks the primary server.
+
+### Move a book or library
+
+| Goal | Control |
+| --- | --- |
+| Save a reading copy | Export → Download .txt, or choose a chapter and download just its prose |
+| Transfer a project | Export → Export book .sqlite, then Home → Import database on the destination |
+| Back up everything | Settings → Database & restore → Export library .sqlite |
+| Transfer preferences only | Settings → Database & restore → Export settings |
+
+Book imports receive a fresh ID and preserve existing projects. Full-library restore requires an empty books directory. Settings and library restores disable cloud generation. Model weights and cloud API keys stay on the machine. Exported databases contain readable drafts and notes, including revision originals. Keep them private and import only trusted files.
+
+The live library stays in editable folders. SQLite snapshots have a versioned manifest table (format, scope, settings) and a files table (book_id, path, content). Chapter blobs contain UTF-8. For example, run this query in a SQLite reader.
+
+~~~sql
+SELECT book_id, path, CAST(content AS TEXT) FROM files WHERE path LIKE 'chapters/%.md';
+~~~
+
+### Review a long draft
+
+1. **Build story memory** processes all chapters in order, even for a single-chapter review. It saves a chapter summary with running character development, ages, locations, details, plot and style. Check model-generated facts against the source. Edit any completed memory entry and choose **Save review** to keep a correction. The next run refreshes changed chapters and dependent memory.
+2. **Review or resume** builds missing memory first, then checks the selected material against the condensed book, your brief, the outline and story bible. Each finished section is saved. Keep the tab open during generation. Stop and resume using the same settings.
+3. **Revise from my notes** takes a new instruction and prepares a separate draft sequentially using the rewrite model. Each call includes context from preceding revisions. Compare and edit the proposals, keep individual originals, then apply a chapter or approve all ready chapters. Undo is available per chapter until the preview is replaced or the text changes. Export a book snapshot for longer-term history.
+4. **Open in Write** on a report selects a single passage and sends its editable notes to the composer for a focused rewrite.
+
+Open WebUI chat exports in JSON are supported as manuscript input. Select one conversation and preview its assistant replies. Inkwell follows the active branch when available, skipping user prompts and common reasoning blocks. This imports draft text only. Chats, model presets and the Open WebUI database are separate formats.
+
+## Original studio features
 
 - **Plan mode** — a real conversation. Inkwell asks **one question at a time**, each
   written from everything you've already told it, and suggests the next one so you can
@@ -111,13 +153,6 @@ These are starting points for experiments. Use **Measure speed** in the task pan
 
 For example, 32,768 context tokens with 4,096 response tokens and 512 tokens of instruction allowance leave about 28,160 tokens for other input. With thinking off, 4,096 generated tokens can hold roughly 2,860 English words. A 4,000-word rewrite will usually fit better as two passages. The prose estimate is approximate. Thinking uses part of the same response budget. The writing panel reports actual prompt and generated tokens and speed when Ollama returns them. Review thinking modes with **Auto** first. Reasoning stays out of the draft. Pick a supported mode from the inspected model's menu.
 
-### Review and revise
-
-1. From Home, import TXT, Markdown or DOCX, or paste a draft. DOCX import reads the main text and heading styles. Check the chapter breaks, especially when a book uses custom headings. Import with or without automated outline extraction.
-2. Open **Review** and enter an editorial brief. Choose one chapter or the full manuscript. Section size is an approximate token ceiling. Inkwell divides long chapters at paragraphs or words, keeps a condensed outline and story bible in context, and passes observed events forward in reading order. A small context retains less history.
-3. Run the review. Each completed section saves to the book. Stop and resume with the same settings. Rerun after changing prose or the brief. Review the evidence and edit the notes. **Open in Write** selects the source passage and fills the revision composer. Approve a suggestion to change the prose. You can also copy the recaps into the chapter outline with confirmation.
-4. Use **Save chapter**, **Save notes**, **Save review**, the top-bar **Save** or Ctrl/Cmd+S. The editor also autosaves. Save edited settings before exporting them.
-
 ### Docker testing
 
 From the checkout, with Docker Compose and an Ollama server reachable from the container:
@@ -144,7 +179,7 @@ mkdir -p ./data/clean
 INKWELL_DATA=./data/clean INKWELL_PORT=4323 docker compose -p inkwell-clean up -d --build
 ~~~
 
-Use **Settings → Backup & restore** to download the library or just the settings. Keep the .inkwell file outside the directory you intend to remove. A library includes profiles, all chapters, outlines, illustrations, notes, bibles, plans and saved reviews. Settings export uses the last saved values. An empty library is required to restore a full archive. Choose the file and use **Restore & reload**. A settings-only restore preserves manuscripts. Restore disables cloud generation and omits cloud keys, installed models and drawing binaries. The portable format is gzip-compressed JSON, limited to 128 MiB expanded. For larger libraries copy the mounted folder while stopped.
+Keep the database outside the mounted folder. The importer also reads legacy gzip .inkwell backups. Uploads are limited to 128 MiB and portable exports to about 89 MiB of source files. For larger libraries, copy the mounted directory while stopped.
 
 Stop only the disposable project and remove its local image with:
 
@@ -156,14 +191,14 @@ The checkout contains **AGENTS.md** and **GEMINI.md** for local coding agents. P
 
 ## Bring in an existing manuscript
 
-In **Home → Import manuscript**, choose text, Markdown or DOCX (up to 4 MB and
+In **Home → Import manuscript**, choose text, Markdown, Open WebUI JSON or DOCX (up to 4 MB and
 500 chapters). Use numbered chapter lines such as `Chapter 1: Departure` or Markdown
 headings such as `## Departure`. Check the preview for accidental breaks. If a story
 has no headings, choose **Keep as one chapter**. The importer treats headings as titles
 and preserves the prose as plain text with normalized line endings.
 
 **Extract outline** sends the draft to the selected Ollama model one section at a
-time. Long chapters use multiple sections, each up to 6,000 characters. Review the
+time. Long chapters use multiple sections, sized by the default section tokens and available review context. Review the
 summaries and story beats against the source text. You can edit them, stop extraction,
 and resume it while the preview is open. Changing chapter breaks clears the preview.
 Manual import works without a model.
@@ -207,7 +242,7 @@ Critique the whole structure and preview the revision before applying it:
 
 ## Requirements
 
-- [Node.js](https://nodejs.org) 18+
+- [Node.js](https://nodejs.org) 22.13+
 - [Ollama](https://ollama.com) running locally, with at least one model pulled.
 
 Small models (like `qwen2.5:3b`) work for testing the flow, but for real prose pull

@@ -69,3 +69,58 @@
 #modelProfiles .model-task p { line-height: 1.5; }
 #modelProfiles .model-task meter { margin: 4px 0; }
 #reviewList .report article h3 { font-family: var(--serif); font-size: 17px; font-weight: 500; margin: 12px 0; }
+
+/* Library and project actions */
+.shell.library { grid-template-columns: minmax(0,1fr); grid-template-rows: 1fr; }
+.library .rail { display: none; }
+.rail { overflow-y: auto; min-height: 0; }
+#view-home .pane-head { flex-wrap: wrap; gap: 16px; }
+#view-home .empty { border: 1px dashed var(--line); border-radius: var(--r); padding: 32px; line-height: 1.7; }
+.libcard { overflow-wrap: anywhere; }
+.libcard .del:focus-visible { opacity: 1; }
+.exportrow + .exportrow { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+.exportrow > div, .setrow select, .modal { min-width: 0; }
+.exportrow select { width: min(100%, 320px); }
+.exportrow button { flex-shrink: 0; }
+.setrow input[type=number] { width: 9em; padding: 7px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; }
+.setrow:has(input[type=number]) { display:flex; justify-content: space-between; flex-wrap:wrap; }
+.setrow:has(input[type=number]) output { display: none; }
+#settingsModal .modal-head, #settingsModal .modal-foot { flex-shrink: 0; }
+#settingsModal .modal-body { min-height: 0; }
+#settingsModal .sethint { max-width: none; color: var(--ink-dim); }
+#reviewEstimate, #revisionEstimate { max-width: none; overflow-wrap: anywhere; }
+#memoryList p, #revisionList p { white-space: pre-wrap; }
+#memoryList b { color: var(--gold); }
+#revisionList textarea { min-height: 180px; font-family: var(--serif); font-size: 16px; }
+#revisionList article { border-top: 1px solid var(--line); padding: 10px 0; }
+#revisionList .original { color: var(--ink-dim); max-height: 200px; overflow: auto; }
+#view-review summary { cursor: pointer; }
+@media (max-width: 620px) {
+  #view-home .backup-buttons { width:100%; }
+  #view-home .backup-buttons .btn { flex:auto; }
+  #view-home .pane { padding:16px; }
+  .setrow.slider > span { flex-basis: 45%; }
+  .setrow input[type=range] { min-width:0; }
+  .libcard .del { opacity:1; }
+}
+#view-home .pane, #view-export .pane { margin-inline:auto; }
+#view-home .empty { color:var(--ink-dim); font-style:normal; }
+#view-home .empty strong { font:600 20px var(--serif); color:var(--ink); }
+#view-home .empty p:last-child { margin-bottom:0; }
+#view-review .sethint { max-width:none; color:var(--ink-dim); }
+#view-review .submeta { white-space:pre-wrap; overflow-wrap:anywhere; }
+#revisionList:has(.report) { margin-block:20px; }
+#databaseHeading { scroll-margin-top:16px; }
+#restoreBackup { margin-bottom:10px; }
+@media(max-width:860px) {
+  .library .brand { display:flex; }
+  .library .brand-tag { display:none; }
+  .railbtn { min-width:45px; }
+  .library #modelSelect { max-width:120px; }
+}
+@media(max-width:600px) {
+  .topbar .guidebtn, .topbar .booktitle:not([hidden]) ~ .modelpill { display:none; }
+  .rail { justify-content:space-between; }
+  .railbtn { min-width:40px; }
+  .topbar .booktitle { min-width:26px; }
+}

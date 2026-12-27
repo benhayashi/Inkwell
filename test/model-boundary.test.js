@@ -75,7 +75,8 @@ test('captured provider requests prove the interview and writing context cross t
       PORT: String(appPort),
       INKWELL_HOST: '127.0.0.1',
       OLLAMA_HOST: `http://127.0.0.1:${stubPort}`,
-      INKWELL_BOOKS: booksDir,
+      INKWELL_BOOKS: path.join(booksDir, 'books'),
+      INKWELL_OLLAMA_ENDPOINTS: 'studio=http://127.0.0.1:' + stubPort,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -89,6 +90,8 @@ test('captured provider requests prove the interview and writing context cross t
   const base = `http://127.0.0.1:${appPort}`;
   await waitFor(`${base}/api/models`, child);
 
+  const { models } = await (await fetch(base + '/api/models')).json();
+  assert.deepEqual(models.map(m => m.name), ['stand-in:latest', 'studio::stand-in:latest']);
   const next = await fetch(`${base}/api/plan/next-question`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -157,6 +160,9 @@ test('captured provider requests prove the interview and writing context cross t
   assert.deepEqual(await analysis.json(), { summary: 'The tide turns.', beats: ['The water rises.'] });
   assert.equal(captured.at(-1).messages.at(-1).content, 'The water rises.');
   assert.equal(captured.at(-1).format, 'json');
+  const routed = await extract('studio::stand-in:latest');
+  assert.equal(routed.status, 200);
+  assert.equal(captured.at(-1).model, 'stand-in:latest');
 });
 
 test('the API rejects a plausible question that violates the interview result contract', async (t) => {
@@ -174,7 +180,7 @@ test('the API rejects a plausible question that violates the interview result co
   await new Promise((resolve) => stub.listen(stubPort, '127.0.0.1', resolve));
   const child = spawn(process.execPath, ['server.js'], {
     cwd: path.resolve('.'),
-    env: { ...process.env, PORT: String(appPort), INKWELL_HOST: '127.0.0.1', OLLAMA_HOST: `http://127.0.0.1:${stubPort}`, INKWELL_BOOKS: booksDir },
+    env: { ...process.env, PORT: String(appPort), INKWELL_HOST: '127.0.0.1', OLLAMA_HOST: `http://127.0.0.1:${stubPort}`, INKWELL_BOOKS: path.join(booksDir, 'books') },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   t.after(async () => { child.kill(); stub.close(); await fs.rm(booksDir, { recursive: true, force: true }); });

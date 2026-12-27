@@ -1,6 +1,6 @@
 import { budget } from './budget.js';
 import { sections } from './review.js';
-import { splitManuscript, localModel } from './manuscript.js';
+import { chatDrafts, splitManuscript, localModel } from './manuscript.js';
 
 async function readFile(input) {
   const bytes = await input.arrayBuffer();
@@ -51,6 +51,7 @@ export function setupImport({ api, selectedModel, settings, onCreated, onError }
   function sectionsForImport(text, limit) {
     return sections(text, limit).map(({ start, end }) => text.slice(start, end));
   }
+  const chatChoice = $('chatChoice');
   const title = $('importTitle');
   const mode = $('importMode');
   const preview = $('importPreview');
@@ -137,11 +138,13 @@ export function setupImport({ api, selectedModel, settings, onCreated, onError }
       return;
     }
     file.value = '';
+    $('chatLabel').hidden = true;
     source = text;
     title.value ||= 'Imported manuscript';
     renderPreview();
   };
   file.onchange = async () => {
+    $('chatLabel').hidden = true;
     const input = file.files[0];
     source = '';
     title.value = '';
@@ -153,12 +156,24 @@ export function setupImport({ api, selectedModel, settings, onCreated, onError }
       if (file.files[0] !== input) return;
       if (new Blob([text]).size > 4 * 1024 * 1024) throw new Error('Manuscript exceeds 4 MB.');
       $('importPaste').value = '';
+      if (/\.json$/i.test(input.name)) {
+        const chats = chatDrafts(JSON.parse(text));
+        chatChoice.replaceChildren(...chats.map((chat, i) => new Option(chat.title, String(i))));
+        $('chatLabel').hidden = false;
+        chatChoice.onchange = () => {
+          const chat = chats[Number(chatChoice.value)];
+          source = chat.text;
+          title.value = chat.title;
+          renderPreview();
+        };
+        return chatChoice.onchange();
+      }
       source = text;
       title.value = input.name.replace(/\.[^.]+$/, '');
       renderPreview();
     } catch (error) {
       if (file.files[0] !== input) return;
-      status.textContent = 'Could not read file. Use DOCX, UTF-8 text or Markdown. ' + error.message;
+      status.textContent = 'Could not read file. Use DOCX, UTF-8 text, Markdown or Open WebUI chat JSON. ' + error.message;
     }
   };
   title.oninput = refresh;
@@ -179,7 +194,7 @@ export function setupImport({ api, selectedModel, settings, onCreated, onError }
       for (const [i, ch] of chapters.entries()) {
         if (ch.complete) continue;
         const b = budget(settings(), 'review', model);
-        const limit = Math.min(5500, Math.max(256, b.context - b.output - 1400));
+        const limit = Math.min(settings().chunkTokens || 3000, Math.max(128, b.context - b.output - 1400));
         const sections = sectionsForImport(ch.content, limit);
         const row = preview.children[i];
         const [summary, beats] = row.querySelectorAll('textarea');

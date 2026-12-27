@@ -10,7 +10,7 @@ import * as voice from './voice.js';
 // ---------- helpers ----------
 const $ = (id) => document.getElementById(id);
 const els = (sel, root = document) => [...root.querySelectorAll(sel)];
-const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const wc = (t) => (t && t.trim() ? t.trim().split(/\s+/).length : 0);
 // Models sometimes echo a "3. " / "Chapter 3: " prefix into the title when they
 // see a numbered list. Strip it so titles stay clean and prose-matching works.
@@ -155,7 +155,11 @@ async function boot() {
     toast(friendlyError(e.reason).html.replace(/<[^>]+>/g, ''), 'err');
   });
   wire();
+  go('home');
   await loadSettings();
+  await loadLibrary();
+  initVoice().catch(() => renderMicState());
+  refreshProvider();
   await initPageView({
     api,
     toast,
@@ -165,12 +169,6 @@ async function boot() {
     model: () => state.model,
     view: () => state.view,
   });
-  await initVoice();
-  await refreshProvider();
-  await loadLibrary();
-  const last = localStorage.getItem('inkwell.lastBook');
-  if (last && state.books.some((b) => b.id === last)) await openBook(last);
-  else go('home');
 }
 
 // A cloud model is anything the server prefixed. Kept as a helper so the
@@ -189,7 +187,6 @@ async function refreshProvider() {
       ? `Ollama connected (${h.host})`
       : anyCloud ? `Ollama not running — cloud (${h.cloud.service}) is available`
         : `Ollama not reachable at ${h.host}`;
-    if (!h.ollama && !anyCloud) toast(h.reason || 'Ollama not running — start it, then reload.', 'err');
   } catch {}
   try {
     const { models, errors } = await api('/models');
@@ -206,6 +203,7 @@ async function refreshProvider() {
     const opts = group('local', 'On your machine') + group('cloud', 'Cloud · billed per word');
     $('modelSelect').innerHTML = opts;
     $('set-model').innerHTML = opts;
+    if (!models.length) $('modelSelect').add(new Option('No models online', ''));
 
     // Prefer the saved default, then whatever this browser last used, and only
     // fall back to a cloud model if there's nothing local.
@@ -215,7 +213,10 @@ async function refreshProvider() {
     } else state.model = preferred;
     $('modelSelect').value = state.model;
     $('set-model').value = state.model;
+    if (!$('settingsModal').hidden && !state.providerReady && !$('modelProfiles').matches(':focus-within')) profiles.open();
+    state.providerReady = true;
 
+    if (state.view === 'review') review.refresh();
     if (errors?.cloud) toast('Cloud provider: ' + errors.cloud, 'err');
   } catch (e) { toast('Could not list models: ' + e.message, 'err'); }
 }
@@ -261,6 +262,7 @@ function openSettings() {
     $(input).value = s[group][key];
     $(output).textContent = fmt(s[group][key]);
   }
+  $('set-chunk').value = s.chunkTokens || 3000;
   $('set-bible').checked = s.context.includeBible;
   $('set-summary').checked = s.context.includeSummary;
   $('set-autosummary').checked = s.context.autoSummary;
@@ -273,6 +275,7 @@ function openSettings() {
   renderConn();
   profiles.open();
   $('settingsModal').hidden = false;
+  $('settingsModal').querySelector('.modal-body').scrollTop = 0;
 }
 
 function closeSettings() {
@@ -582,11 +585,16 @@ function collectSettings() {
   const s = JSON.parse(JSON.stringify(state.settings));
   s.appearance = { theme: document.querySelector('[data-theme-choice].on')?.dataset.themeChoice || 'inkwell' };
   for (const [input, , group, key] of SET_FIELDS) s[group][key] = +$(input).value;
+  for (const id of ['set-chunk', 'set-ctx', 'set-pred']) {
+    if (!$(id).reportValidity()) throw new Error('Check the token limits.');
+  }
+  if (s.generation.num_predict + 1024 > s.generation.num_ctx) throw new Error('Reserve at least 1,024 tokens for input.');
+  s.chunkTokens = +$('set-chunk').value;
   s.context.includeBible = $('set-bible').checked;
   s.context.includeSummary = $('set-summary').checked;
   s.context.autoSummary = $('set-autosummary').checked;
   s.editor.spellcheck = $('set-spell').checked;
-  s.defaultModel = $('set-model').value;
+  s.defaultModel = $('set-model').value || s.defaultModel;
   s.voice = {
     ...s.voice,
     voiceURI: $('set-voice').value,
@@ -619,10 +627,10 @@ async function saveSettings() {
   state.settings = await api('/settings', { method: 'PUT', body: { ...collectSettings(), profiles: profiles.collect() } });
   state.model = state.settings.defaultModel || state.model;
   applySettings();
-  // Cloud config changes the model list, so rebuild it before closing.
-  await refreshProvider();
-  $('modelSelect').value = state.model;
+  // Keep Settings responsive even when the runner is unreachable.
   $('settingsModal').hidden = true;
+  refreshProvider();
+  if (state.view === 'review' && !review.busy()) review.refresh();
   toast('Settings saved.', 'ok');
 }
 
@@ -781,6 +789,7 @@ function readAloud() {
 function go(view) {
   if (view !== 'home' && !state.book) view = 'home';
   // Leaving the editor is the natural moment to update the book's memory.
+  if (view === 'review' && review.busy()) return;
   if (state.view === 'review' && view !== 'review') {
     if (!review.busy()) review.save().catch(e => toast('Review save failed: ' + e.message, 'err'));
     review.stop();
@@ -791,13 +800,16 @@ function go(view) {
     closeSuggestion();
   }
   if (state.view === 'write' && view !== 'write') foldOnLeave(state.chapterId);
+  if (state.view !== view) $('canvas').scrollTop = 0;
   state.view = view;
   els('.view').forEach((v) => (v.hidden = true));
   $('view-' + view).hidden = false;
   els('.railbtn').forEach((b) => b.classList.toggle('on', b.dataset.nav === view));
   els('#seg button').forEach((b) => b.classList.toggle('on', b.dataset.seg === view));
 
-  const hasBook = !!state.book;
+  const hasBook = !!state.book && view !== 'home';
+  $('menuBtn').hidden = !hasBook;
+  document.querySelector('.shell').classList.toggle('library', view === 'home');
   $('workspace').className = 'workspace' + (hasBook ? (view === 'outline' ? '' : ' nocontext') : ' solo');
   $('sidebar').hidden = !hasBook;
   $('context').hidden = !hasBook || view !== 'outline';
@@ -867,7 +879,8 @@ function renderLibrary() {
         <div><h4>${esc(b.title || 'Untitled')}</h4>
         <div class="m">${esc(b.author || 'Unknown')} · ${b.chapterCount || 0} ${b.kind === 'picture' ? 'spreads' : 'chapters'} · edited ${new Date(b.updatedAt).toLocaleDateString()}</div></div>
         <button class="iconbtn del" data-del="${b.id}" title="Delete">🗑</button></div>`).join('')
-    : '<div class="empty">No books yet. Create one to the right →</div>';
+    : '<div class="empty"><strong>Your library is empty</strong><p>Start with a title, bring in a manuscript, or import a saved Inkwell book.</p>' +
+      '<p>Writing and export work offline. For AI help, choose a model in Settings.</p></div>';
 }
 
 function renderSidebarBooks() {
@@ -2427,6 +2440,9 @@ function renderCards() {
 
 function renderExport() {
   const chs = chapters();
+  $('textChoice').replaceChildren(...chs.map((ch, i) => new Option((i + 1) + '. ' + ch.title, ch.id)));
+  if (currentChapter()) $('textChoice').value = state.chapterId;
+  $('textBook').disabled = $('textChapter').disabled = !chs.length;
   const total = chs.reduce((a, c) => a + wc(c.content), 0);
   const withProse = chs.filter((c) => wc(c.content) > 0).length;
   $('exportStats').innerHTML = `
@@ -2436,7 +2452,7 @@ function renderExport() {
     <div class="stat"><div class="v">${Math.max(1, Math.round(total / 250))}</div><div class="k">Est. pages</div></div>`;
 }
 
-const doExport = () => { window.location = '/api/books/' + state.book.meta.id + '/export.epub'; };
+const doExport = async () => { await flushEdits(); window.location = '/api/books/' + state.book.meta.id + '/export.epub'; };
 
 // ============================================================
 //  WIRING
@@ -2486,9 +2502,14 @@ function wire() {
   });
   els('.railbtn').forEach((b) => (b.onclick = () => go(b.dataset.nav)));
   els('#seg button').forEach((b) => (b.onclick = () => go(b.dataset.seg)));
-  $('modelSelect').onchange = (e) => { state.model = e.target.value; localStorage.setItem('inkwell.model', state.model); profiles.showBudget(); };
+  $('modelSelect').onchange = (e) => { state.model = e.target.value; localStorage.setItem('inkwell.model', state.model); profiles.showBudget(); if (state.view === 'review') review.refresh(); };
   // settings
-  $('settingsBtn').onclick = openSettings;
+  $('settingsBtn').onclick = $('homeSettings').onclick = openSettings;
+  $('homeDatabase').onclick = () => {
+    openSettings();
+    $('databaseHeading').scrollIntoView({ block: 'start' });
+    $('backupFile').focus({ preventScroll: true });
+  };
   $('themeGrid').onclick = (e) => {
     const card = e.target.closest('[data-theme-choice]');
     if (!card) return;
@@ -2781,7 +2802,7 @@ function wire() {
   };
 
   // export
-  $('exportBtn').onclick = doExport;
+  $('exportBtn').onclick = () => go('export');
   $('exportEpubBtn').onclick = doExport;
 }
 

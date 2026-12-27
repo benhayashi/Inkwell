@@ -66,6 +66,12 @@ test('portable library round trip preserves notes, review and chapters, omits ke
   await store.saveNotes(meta.id, 'Draft notes');
   await store.saveReview(meta.id, { brief: 'Check time.' });
   const prior = await store.getBook(meta.id);
+  const sqlite = await backup(false, undefined, true);
+  const one = await backup(false, meta.id, true);
+  const prefsOnly = await backup(true, undefined, true);
+  assert.equal(one.subarray(0, 15).toString(), 'SQLite format 3');
+  assert.ok(!sqlite.includes('excluded-secret'));
+  await assert.rejects(restore(sqlite), /empty/);
   const full = await backup(false);
   const prefs = await backup(true);
   assert.ok(!gunzipSync(full).toString().includes('excluded-secret'));
@@ -80,5 +86,14 @@ test('portable library round trip preserves notes, review and chapters, omits ke
   assert.deepEqual(await store.getBook(meta.id), prior);
   assert.equal((await store.getSettings()).cloud.apiKey, '');
   await restore(prefs);
+  await restore(prefsOnly);
+  assert.equal((await store.listBooks()).length, 1);
+  await fs.rm(root, { recursive: true, force: true });
+  await restore(sqlite);
+  assert.deepEqual(await store.getBook(meta.id), prior);
+  const { id } = await restore(one);
+  assert.notEqual(id, meta.id);
+  assert.deepEqual(await store.getBook(id), { ...prior, meta: { ...prior.meta, id } });
+  await store.deleteBook(id);
   assert.equal((await store.listBooks()).length, 1);
 });

@@ -22,4 +22,7 @@ promo/Capture.PNG
 # Local Compose library and portable backups
 /data/
 *.inkwell
+*.sqlite
+*.sqlite-*
+*.db
 .env

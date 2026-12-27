@@ -5,8 +5,8 @@
   "description": "A local, private AI writing partner for novels & short stories. Runs on your own Ollama models. Exports KDP-ready EPUB.",
   "author": "Joshua Opel (Bowler Hat Studio)",
   "license": "MIT",
-  "homepage": "https://github.com/joshuaopel/inkwell",
-  "repository": { "type": "git", "url": "https://github.com/joshuaopel/inkwell.git" },
+  "homepage": "https://github.com/benhayashi/Inkwell",
+  "repository": { "type": "git", "url": "https://github.com/benhayashi/Inkwell.git" },
   "keywords": ["writing", "novel", "ollama", "local-llm", "epub", "authoring"],
   "type": "module",
   "scripts": {
@@ -19,6 +19,6 @@
     "jszip": "^3.10.1"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.13"
   }
 }

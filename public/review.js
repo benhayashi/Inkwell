@@ -1,3 +1,5 @@
+import { buildMemory, ledgerContext, clip, fingerprint, revisionSize, prepareRevisions,
+  revisedText, renderBatch, renderLedger } from './editorial.js';
 import { budget, estimatedTokens } from './budget.js';
 import { localModel } from './manuscript.js';
 
@@ -32,7 +34,8 @@ export function storyContext(book, reports, position, tokens) {
   const all = book.outline.chapters;
   const review = book.review;
   const title = all[position].title || 'Untitled';
-  const limit = Math.max(128, tokens * 2);
+  const ledger = ledgerContext(book, position, tokens * 0.52);
+  const limit = Math.max(128, tokens * (ledger ? 0.85 : 2));
   const max = Math.max(12, Math.floor(limit * 0.3 / all.length));
   const outline = all.map((ch, i) => (i + 1) + ' ' + ch.title + ' ' + (ch.summary || ''));
   // Retain a small chronological index as well as the detailed previous scene.
@@ -41,6 +44,7 @@ export function storyContext(book, reports, position, tokens) {
   const index = events.map(line => line.slice(0, allowance)).join(' · ').slice(0, limit * 0.2);
   const memory = JSON.stringify(book.bible || {});
   return [
+    ledger,
     'Reviewing ' + (position + 1) + ' · ' + title.slice(0, 140),
     'Editorial brief: ' + (review.brief || 'Check pacing, continuity and scene transitions.').slice(0, limit * 0.15),
     'Story bible: ' + memory.slice(0, limit * 0.15),
@@ -61,6 +65,12 @@ export function setupReview({ state, api, flush, edit, toast }) {
   const brief = $('reviewBrief');
   const count = $('reviewSize');
   const scope = $('reviewScope');
+  const notes = $('revisionBrief');
+  const batch = $('revisionList');
+  const memory = $('memoryList');
+  const revise = $('revisionRun');
+  const summarize = $('memoryRun');
+  const refine = () => budget(state.settings, 'refine', state.model);
   function limits() { return budget(state.settings, 'review', state.model); }
 
   function chunks(ch) {
@@ -70,7 +80,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
 
   function sectionLimit(b) {
     const available = Math.floor((b.context - b.output - 1024) * 0.55);
-    return Math.max(128, Math.min(Number(count.value) || 3000, 12000, available));
+    return Math.max(128, Math.min(Number(count.value) || 3000, 131072, available));
   }
 
   function statusLine() {
@@ -83,6 +93,13 @@ export function setupReview({ state, api, flush, edit, toast }) {
       sectionLimit(b) +
       ' input tokens per section · ' + b.output + ' response tokens';
     start.disabled = !n || !localModel(b.model) || !!operation;
+    summarize.disabled = !localModel(b.model) || !all.some(ch => ch.content.trim()) || !!operation;
+    const r = refine();
+    const size = revisionSize(r, sectionLimit(b));
+    const calls = selected.reduce((sum, ch) => sum + sections(ch.content, size).length, 0);
+    $('revisionEstimate').textContent = (r.model || 'Choose a rewrite model') + ' · ' + calls +
+      ' sequential calls after memory · up to ' + size + ' input tokens each. Check the saved preview and apply by chapter.';
+    revise.disabled = start.disabled || !localModel(r.model) || !notes.value.trim();
   }
 
   function render() {
@@ -92,7 +109,9 @@ export function setupReview({ state, api, flush, edit, toast }) {
     const data = book.review;
     list.replaceChildren();
     brief.value = data.brief || '';
-    count.value = data.size || 3000;
+    notes.value = data.revisionBrief || '';
+    $('rewritePanel').open = !!notes.value;
+    count.value = data.size || state.settings.chunkTokens || 3000;
     scope.replaceChildren(new Option('Entire manuscript', ''));
     all.forEach((ch, i) => scope.add(new Option((i + 1) + '. ' + ch.title, ch.id)));
     if (all.some(ch => ch.id === data.scope)) scope.value = data.scope;
@@ -106,9 +125,46 @@ export function setupReview({ state, api, flush, edit, toast }) {
       [ch.id, ch.title, ch.summary, fingerprint(ch.content || '')])]));
   }
 
+  async function applyAll(chapters) {
+    const book = state.book;
+    if (!confirm('Apply the preview in order to ' + chapters.length + ' chapters? Each chapter can be undone until you replace this preview.')) return;
+    for (const ch of chapters) {
+      if (state.book !== book || state.view !== 'review') break;
+      await applyChapter(ch, book.review.batch.chapters[ch.id], false, true);
+    }
+  }
+
+  async function applyChapter(ch, entry, undo, approved = false) {
+    if (operation) return;
+    const book = state.book;
+    const expected = undo ? entry.applied : entry.original;
+    if (ch.content !== expected) throw new Error('The draft changed. Refresh the preview.');
+    const content = undo ? entry.original : revisedText(entry.original, entry.parts);
+    if (!approved && !confirm((undo ? 'Restore the original text of ' : 'Replace the draft of ') + ch.title + '?')) return;
+    operation = new AbortController();
+    form.disabled = batch.inert = list.inert = true;
+    try {
+      await save(book);
+      await api('/books/' + book.meta.id + '/chapters/' + ch.id, { method: 'PUT', body: { content, expected } });
+      ch.content = content;
+      if (undo) delete entry.applied;
+      else entry.applied = content;
+      await save(book);
+      status.textContent = 'Chapter saved. Memory will refresh on your next pass.';
+    } finally {
+      operation = null;
+      form.disabled = batch.inert = list.inert = false;
+      if (state.book === book) { results(); statusLine(); }
+    }
+  }
+
   function results() {
     const book = state.book;
     const data = book.review;
+    renderLedger(book, memory, () => {
+      status.textContent = 'Memory edited. Save review to keep it. The next pass rebuilds later chapters.';
+    });
+    renderBatch(book, batch, applyChapter, applyAll);
     const current = basis(book);
     const expanded = new Set([...list.querySelectorAll('details[open]')].map(node => node.dataset.chapter));
     list.replaceChildren();
@@ -172,24 +228,33 @@ export function setupReview({ state, api, flush, edit, toast }) {
     }
   }
 
+  const saves = new WeakMap();
   async function save(book = state.book) {
     if (!book?.review) return;
-    await api('/books/' + book.meta.id + '/review', { method: 'PUT', body: book.review });
+    const body = structuredClone(book.review);
+    const write = (saves.get(book) || Promise.resolve()).catch(() => {}).then(() =>
+      api('/books/' + book.meta.id + '/review', { method: 'PUT', body }));
+    saves.set(book, write);
+    await write;
   }
 
   function update() {
     state.book.review.brief = brief.value;
     state.book.review.size = +count.value;
+    state.book.review.revisionBrief = notes.value;
     statusLine();
   }
 
-  brief.oninput = update;
+  brief.oninput = notes.oninput = update;
   brief.onchange = results;
   count.oninput = update;
   scope.onchange = () => { state.book.review.scope = scope.value; statusLine(); };
   $('saveReview').onclick = async () => { await save(); toast('Review saved.', 'ok'); };
   stop.onclick = () => operation?.abort();
-  start.onclick = async () => {
+  start.onclick = () => run('review');
+  summarize.onclick = () => run('memory');
+  revise.onclick = () => run('revise');
+  async function run(mode) {
     if (operation) return;
     const book = state.book;
     const b = limits();
@@ -204,17 +269,44 @@ export function setupReview({ state, api, flush, edit, toast }) {
     operation = controller;
     form.disabled = true;
     stop.hidden = false;
-    $('reviewList').inert = true;
+    memory.inert = list.inert = batch.inert = true;
+    $('saveReview').disabled = true;
+    $('settingsBtn').disabled = $('modelSelect').disabled = true;
     const previous = [];
 
     try {
       await flush();
       await save(book);
+      const helpers = {
+        book, save, chunks, b,
+        progress(action, ch, i, total) {
+          status.textContent = action + ' ' + ch.title + ' · section ' + (i + 1) + ' of ' + total;
+        },
+        async request(action, body) {
+          controller.signal.throwIfAborted();
+          const result = await api('/review/' + action, { method: 'POST', body, signal: controller.signal });
+          controller.signal.throwIfAborted();
+          return result;
+        },
+      };
+      await buildMemory(helpers);
+      controller.signal.throwIfAborted();
+      const memoryKey = fingerprint(JSON.stringify(data.memory));
+      if (mode === 'memory') {
+        status.textContent = 'Story memory is up to date. Open a chapter below to inspect it.';
+        return;
+      }
+      if (mode === 'revise') {
+        const ready = await prepareRevisions({ ...helpers, b: refine(), size: sectionLimit(b), scope: scope.value,
+          split: sections, basis: outlineKey });
+        status.textContent = ready ? 'Preview ready. Open each chapter to compare and apply changes.' : 'Kept the existing preview.';
+        return;
+      }
       for (const [index, ch] of all.entries()) {
         const parts = chunks(ch);
         if (!parts.length) continue;
         const source = fingerprint(ch.content);
-        const signature = JSON.stringify([b, count.value, data.brief, source, outlineKey]);
+        const signature = JSON.stringify([memoryKey, b, count.value, data.brief, source, outlineKey]);
         let entry = data.chapters[ch.id];
         if (scope.value && scope.value !== ch.id) {
           if (index < all.findIndex(c => c.id === scope.value) && entry?.source === source) previous.push(...entry.parts);
@@ -231,7 +323,8 @@ export function setupReview({ state, api, flush, edit, toast }) {
         for (let i = entry.parts.length; i < parts.length; i++) {
           const { start, end } = parts[i];
           status.textContent = 'Reviewing ' + ch.title + ' · section ' + (i + 1) + ' of ' + parts.length;
-          const context = storyContext(book, previous, index, Math.floor((b.context - b.output - 1024) * 0.39));
+          const available = Math.floor((b.context - b.output - 1024) * 0.39);
+          const context = clip(storyContext(book, previous, index, available), available);
           const report = await api('/review/section', {
             method: 'POST', signal: controller.signal,
             body: { model: b.model, context, passage: ch.content.slice(start, end) },
@@ -253,16 +346,11 @@ export function setupReview({ state, api, flush, edit, toast }) {
       operation = null;
       form.disabled = false;
       stop.hidden = true;
-      list.inert = false;
+      memory.inert = list.inert = batch.inert = false;
+      $('saveReview').disabled = false;
+      $('settingsBtn').disabled = $('modelSelect').disabled = false;
       if (book === state.book) { results(); statusLine(); }
     }
   };
-  return { render, save, stop: () => operation?.abort(), busy: () => !!operation };
-}
-
-// A same-length rewrite invalidates the report just as an insertion does.
-function fingerprint(text) {
-  let value = 2166136261;
-  for (let i = 0; i < text.length; i++) value = Math.imul(value ^ text.charCodeAt(i), 16777619);
-  return text.length + '-' + (value >>> 0).toString(36);
+  return { render, refresh: statusLine, save, stop: () => operation?.abort(), busy: () => !!operation };
 }

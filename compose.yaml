@@ -2,12 +2,14 @@ name: inkwell-studio
 services:
   studio:
     build: .
+    restart: unless-stopped
     user: "${INKWELL_UID:-1000}:${INKWELL_GID:-1000}"
     ports:
       - "127.0.0.1:${INKWELL_PORT:-4322}:4321"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
+      INKWELL_OLLAMA_ENDPOINTS: "${INKWELL_OLLAMA_ENDPOINTS:-}"
       OLLAMA_HOST: "${INKWELL_OLLAMA_URL:-http://host.docker.internal:11434}"
     volumes:
       - ${INKWELL_DATA:-./data}:/data

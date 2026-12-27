@@ -1,9 +1,10 @@
-import { budget } from './public/budget.js';
+import { editorialMessages, memoryResult } from './lib/editor.js';
+import { budget, estimatedTokens } from './public/budget.js';
 import { sections as splitSections } from './public/review.js';
 import { backup, restore } from './lib/backup.js';
 import { taskFor, prepareCall, modelDetails, checkProfiles } from './lib/workflow.js';
 import { validManuscript, extractionMessages, validAnalysis } from './lib/manuscript.js';
-import { PASSAGE_SIZE, localModel } from './public/manuscript.js';
+import { localModel } from './public/manuscript.js';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,7 @@ import { Readable } from 'node:stream';
 
 import os from 'node:os';
 
-import { providerFor, cloudProvider, cloudConfigured, ollama, ollamaDiagnose, OLLAMA_HOST, CLOUD_SERVICES, CLOUD_PREFIX } from './lib/ollama.js';
+import { listRunners, providerFor, cloudProvider, cloudConfigured, ollama, ollamaDiagnose, OLLAMA_HOST, CLOUD_SERVICES, CLOUD_PREFIX } from './lib/ollama.js';
 import * as store from './lib/store.js';
 import { systemPrompt, buildWriteMessages } from './lib/context.js';
 import { interviewMessages, outlineMessages, bibleSeedMessages, summaryMessages, nextQuestionMessages, validateInterviewSuggestion, refineOutlineMessages, designMessages, spreadPlanMessages, visualBibleMessages, illustrationMessages } from './lib/prompts.js';
@@ -36,8 +37,11 @@ app.use('/api', (req, res, next) => {
 app.get('/api/backup', async (req, res) => {
   try {
     const settingsOnly = req.query.scope === 'settings';
-    const data = await backup(settingsOnly);
-    res.attachment(settingsOnly ? 'inkwell-settings.inkwell' : 'inkwell-library.inkwell');
+    const book = req.query.scope === 'book' ? req.query.id : undefined;
+    if (req.query.scope === 'book' && !book) throw new Error('Select a book.');
+    const sqlite = req.query.format === 'sqlite';
+    const data = await backup(settingsOnly, book, sqlite);
+    res.attachment('inkwell-' + (book ? 'book' : settingsOnly ? 'settings' : 'library') + (sqlite ? '.sqlite' : '.inkwell'));
     res.set('Cache-Control', 'no-store').send(data);
   } catch (error) {
     res.status(400).json({ error: error.message });
@@ -55,6 +59,7 @@ app.post('/api/backup/restore', express.raw({ type: 'application/octet-stream', 
   }
 });
 
+app.use('/api/books/:id/review', express.json({ limit: '48mb' }));
 app.use(express.json({ limit: '10mb' }));
 app.get('/vendor/jszip.min.js', (_req, res) => res.sendFile(path.join(__dirname, 'node_modules/jszip/dist/jszip.min.js')));
 app.use(express.static(path.join(__dirname, 'public')));
@@ -171,9 +176,7 @@ app.get('/api/health', asyncH(async (_req, res) => {
 
 app.get('/api/models', asyncH(async (_req, res) => {
   const settings = await store.getSettings();
-  const out = { models: [], errors: {} };
-  try { out.models = await ollama.listModels(); }
-  catch (e) { out.errors.local = String(e.message || e); }
+  const out = await listRunners();
 
   // Cloud models are additive and never block the local list.
   if (cloudConfigured(settings)) {
@@ -189,12 +192,22 @@ app.get('/api/cloud/services', (_req, res) => res.json({ services: CLOUD_SERVICE
 // The API key is never sent back out, only whether one exists.
 app.get('/api/settings', asyncH(async (_req, res) => res.json(store.redactSettings(await store.getSettings()))));
 app.put('/api/settings', asyncH(async (req, res) => {
+  const chunk = req.body?.chunkTokens;
+  if (chunk !== undefined && (!Number.isInteger(chunk) || chunk < 128 || chunk > 131072)) {
+    return res.status(400).json({ error: 'Choose 128 to 131072 tokens per section.' });
+  }
   checkProfiles(req.body?.profiles);
   res.json(store.redactSettings(await store.saveSettings(req.body || {})));
 }));
 app.post('/api/settings/reset', asyncH(async (_req, res) => res.json(store.redactSettings(await store.saveSettings(store.DEFAULT_SETTINGS)))));
 
 // ---- Books ----
+for (const key of ['id', 'chapterId']) {
+  app.param(key, (req, res, next, value) => {
+    if (!/^[\w-]+$/.test(value) || Object.hasOwn(Object.prototype, value)) return res.status(400).json({ error: 'Invalid identifier.' });
+    next();
+  });
+}
 app.get('/api/books', asyncH(async (_req, res) => res.json({ books: await store.listBooks() })));
 
 app.post('/api/books', asyncH(async (req, res) => res.json(await store.createBook(req.body || {}))));
@@ -211,6 +224,31 @@ app.put('/api/books/:id/review', asyncH(async (req, res) => {
   await store.saveReview(req.params.id, req.body);
   res.json({ ok: true });
 }));
+
+for (const mode of ['memory', 'revise']) {
+  app.post('/api/review/' + mode, asyncH(async (req, res) => {
+    const editing = mode === 'revise';
+    const settings = await store.getSettings();
+    const task = editing ? 'refine' : 'review';
+    const limits = budget(settings, task, req.body.model);
+    const messages = editorialMessages(req.body, editing);
+    const size = estimatedTokens(messages.map(m => m.content).join('\n'));
+    if (size + 512 + limits.output > limits.context) {
+      return res.status(400).json({ error: 'Reduce section size or increase context for ' + task + '.' });
+    }
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    let truncated = false;
+    const args = await prepareCall(settings, task, {
+      model: limits.model, messages, signal: controller.signal, format: editing ? undefined : 'json',
+      options: { num_ctx: limits.context, num_predict: limits.output, temperature: editing ? 0.35 : 0.15 },
+      onStats: stats => { truncated = stats.reason === 'length' || (!stats.reason && stats.generated >= limits.output); },
+    });
+    const answer = await ollama.chatOnce(args);
+    if (truncated) return res.status(502).json({ error: 'Response cut short. Raise response tokens or use smaller sections.' });
+    res.json(editing ? { text: answer } : memoryResult(parseJsonLoose(answer)));
+  }));
+}
 
 app.post('/api/review/section', asyncH(async (req, res) => {
   const { model, passage, context } = req.body || {};
@@ -242,7 +280,7 @@ app.post('/api/review/section', asyncH(async (req, res) => {
 
 app.post('/api/plan/extract', asyncH(async (req, res) => {
   const { model, passage } = req.body || {};
-  if (!localModel(model) || typeof passage !== 'string' || !passage.trim() || passage.length > PASSAGE_SIZE) {
+  if (!localModel(model) || typeof passage !== 'string' || !passage.trim() || passage.length > 524288) {
     return res.status(400).json({ error: 'Select a local Ollama model and a valid passage.' });
   }
   const controller = new AbortController();
@@ -280,6 +318,9 @@ app.patch('/api/books/:id/meta', asyncH(async (req, res) => res.json(await store
 app.put('/api/books/:id/bible', asyncH(async (req, res) => res.json(await store.saveBible(req.params.id, req.body || {}))));
 app.put('/api/books/:id/outline', asyncH(async (req, res) => res.json(await store.saveOutline(req.params.id, req.body || {}))));
 app.put('/api/books/:id/chapters/:chapterId', asyncH(async (req, res) => {
+  if (req.body?.expected !== undefined && req.body.expected !== await store.readChapter(req.params.id, req.params.chapterId)) {
+    return res.status(409).json({ error: 'This chapter changed on disk. Reload and review the newer text.' });
+  }
   await store.saveChapter(req.params.id, req.params.chapterId, (req.body || {}).content || '');
   res.json({ ok: true });
 }));
@@ -612,7 +653,7 @@ app.post('/api/summary', asyncH(async (req, res) => {
   const opts = await planOptions();
   const params = await store.getSettings();
   const limits = budget(params, 'review', model);
-  const size = Math.max(256, Math.min(9000, Math.floor((limits.context - limits.output - 1700) * 0.8)));
+  const size = Math.max(128, Math.min(params.chunkTokens || 3000, Math.floor((limits.context - limits.output - 1700) * 0.8)));
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   let summary = previousSummary || '';
