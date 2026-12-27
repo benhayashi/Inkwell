@@ -7,12 +7,12 @@ A local writing studio for planning, drafting and revising long fiction. This ed
 Use [compose.registry.yaml](compose.registry.yaml) for a Docker Compose stack. Use [compose.yaml](compose.yaml) to build from the checkout. Choose one per data directory. The published image targets Linux on x86-64.
 
 ~~~sh
-mkdir -p data
+mkdir -p data/registry
 docker compose -f compose.registry.yaml pull
 docker compose -f compose.registry.yaml up -d --wait
 ~~~
 
-Open [Inkwell on this computer](http://127.0.0.1:4322). To update, repeat both commands. Every push to main runs tests, starts a test container and publishes `ghcr.io/benhayashi/inkwell:latest` plus `sha-<full commit hash>`. To pin or roll back, set `INKWELL_TAG` in .env and repeat both commands. Keep a database export before switching versions. If GHCR requires sign-in, use `docker login ghcr.io` with an account that can read the package and a token with read:packages permission.
+Open [Inkwell on this computer](http://127.0.0.1:4323). The registry stack defaults to ./data/registry and port 4323 so a source build can run separately on 4322. To update, repeat both commands. Every push to main runs tests, starts a test container and publishes `ghcr.io/benhayashi/inkwell:latest` plus `sha-<full commit hash>`. To pin or roll back, set `INKWELL_TAG` in .env and repeat both commands. Keep a database export before switching versions. If GHCR requires sign-in, use `docker login ghcr.io` with an account that can read the package and a token with read:packages permission.
 
 Copy [.env.example](.env.example) to .env for overrides. Use an absolute writable directory for INKWELL_DATA when deploying through a stack manager. The default bind address is loopback. Inkwell has no account or login screen. Keep it on a trusted machine. Do not expose port 4321 directly to the internet.
 
