@@ -18,3 +18,8 @@ promo/Capture.PNG
 # os / logs
 .DS_Store
 *.log
+
+# Local Compose library and portable backups
+/data/
+*.inkwell
+.env

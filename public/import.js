@@ -1,9 +1,56 @@
-import { splitManuscript, passages, localModel } from './manuscript.js';
+import { budget } from './budget.js';
+import { sections } from './review.js';
+import { splitManuscript, localModel } from './manuscript.js';
 
-export function setupImport({ api, selectedModel, onCreated, onError }) {
+async function readFile(input) {
+  const bytes = await input.arrayBuffer();
+  const decode = data => new TextDecoder('utf-8', { fatal: true }).decode(data);
+  if (!/\.docx$/i.test(input.name)) return decode(bytes);
+  const zip = await window.JSZip.loadAsync(bytes);
+  const entry = zip.file('word/document.xml');
+  if (!entry) throw new Error('Missing Word document.');
+  const xml = await new Promise((resolve, reject) => {
+    let size = 0;
+    const parts = [];
+    const stream = entry.internalStream('uint8array');
+    stream.on('data', chunk => {
+      size += chunk.length;
+      if (size > 24 * 1024 * 1024) {
+        stream.pause();
+        reject(new Error('The expanded Word document is too large.'));
+      } else parts.push(chunk);
+    });
+    stream.on('error', reject);
+    stream.on('end', async () => {
+      try { resolve(decode(await new Blob(parts).arrayBuffer())); }
+      catch (error) { reject(error); }
+    });
+    stream.resume();
+  });
+  const document = new DOMParser().parseFromString(xml, 'application/xml');
+  if (document.querySelector('parsererror')) throw new Error('Could not read Word XML.');
+  const lines = [];
+  for (const p of document.getElementsByTagNameNS('*', 'p')) {
+    const style = p.getElementsByTagNameNS('*', 'pStyle')[0]?.getAttribute('w:val');
+    const heading = /^Heading([1-6])$/i.exec(style);
+    const line = [...p.getElementsByTagNameNS('*', '*')].map(el => {
+      if (el.localName === 't') return el.textContent;
+      if (el.localName === 'tab') return '\t';
+      if (el.localName === 'br') return '\n';
+      return '';
+    }).join('');
+    lines.push((heading ? '#'.repeat(+heading[1]) + ' ' : '') + line);
+  }
+  return lines.join('\n\n');
+}
+
+export function setupImport({ api, selectedModel, settings, onCreated, onError }) {
   const $ = id => document.getElementById(id);
   const dialog = $('importDialog');
   const file = $('importFile');
+  function sectionsForImport(text, limit) {
+    return sections(text, limit).map(({ start, end }) => text.slice(start, end));
+  }
   const title = $('importTitle');
   const mode = $('importMode');
   const preview = $('importPreview');
@@ -82,6 +129,18 @@ export function setupImport({ api, selectedModel, onCreated, onError }) {
     refresh();
   }
 
+  $('previewPaste').onclick = () => {
+    const text = $('importPaste').value;
+    if (!text.trim()) { status.textContent = 'Paste some manuscript text first.'; return; }
+    if (new Blob([text]).size > 4 * 1024 * 1024) {
+      status.textContent = 'Paste up to 4 MB at a time.';
+      return;
+    }
+    file.value = '';
+    source = text;
+    title.value ||= 'Imported manuscript';
+    renderPreview();
+  };
   file.onchange = async () => {
     const input = file.files[0];
     source = '';
@@ -90,14 +149,16 @@ export function setupImport({ api, selectedModel, onCreated, onError }) {
     if (!input) return;
     try {
       if (input.size > 4 * 1024 * 1024) throw new Error('Choose a file up to 4 MB.');
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(await input.arrayBuffer());
+      const text = await readFile(input);
       if (file.files[0] !== input) return;
+      if (new Blob([text]).size > 4 * 1024 * 1024) throw new Error('Manuscript exceeds 4 MB.');
+      $('importPaste').value = '';
       source = text;
       title.value = input.name.replace(/\.[^.]+$/, '');
       renderPreview();
     } catch (error) {
       if (file.files[0] !== input) return;
-      status.textContent = 'Could not read file. Use UTF-8 text or Markdown. ' + error.message;
+      status.textContent = 'Could not read file. Use DOCX, UTF-8 text or Markdown. ' + error.message;
     }
   };
   title.oninput = refresh;
@@ -117,7 +178,9 @@ export function setupImport({ api, selectedModel, onCreated, onError }) {
     try {
       for (const [i, ch] of chapters.entries()) {
         if (ch.complete) continue;
-        const sections = passages(ch.content);
+        const b = budget(settings(), 'review', model);
+        const limit = Math.min(5500, Math.max(256, b.context - b.output - 1400));
+        const sections = sectionsForImport(ch.content, limit);
         const row = preview.children[i];
         const [summary, beats] = row.querySelectorAll('textarea');
         for (let j = ch.processed || 0; j < sections.length; j++) {
@@ -167,7 +230,7 @@ export function setupImport({ api, selectedModel, onCreated, onError }) {
     try {
       const meta = await api('/books/import', { method: 'POST', body });
       dialog.close();
-      file.value = title.value = source = '';
+      file.value = title.value = $('importPaste').value = source = '';
       mode.value = mode.dataset.previous = 'auto';
       extract.textContent = 'Extract outline';
       renderPreview();

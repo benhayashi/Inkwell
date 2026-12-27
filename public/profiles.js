@@ -1,0 +1,215 @@
+import { budget, tasks } from './budget.js';
+import { localModel } from './manuscript.js';
+
+const $ = id => document.getElementById(id);
+const nf = value => Number(value).toLocaleString();
+const gib = value => (value / 1024 ** 3).toFixed(1) + ' GiB';
+
+export function setupProfiles({ api, state, currentChapter, toast, flush }) {
+  const rows = new Map();
+  $('resetProfiles').onclick = () => {
+    for (const row of rows.values()) {
+      row.reset();
+      row.box.open = false;
+    }
+  };
+
+  function open() {
+    const root = $('modelProfiles');
+    root.replaceChildren();
+    rows.clear();
+    const available = state.models.filter(m => localModel(m.name) && !/embed/i.test(m.name + ' ' + (m.family || '')));
+    for (const [task, label] of Object.entries(tasks)) {
+      const initial = budget(state.settings, task, state.model);
+      const box = document.createElement('details');
+      box.className = 'model-task';
+      box.innerHTML = '<summary><b></b><span></span></summary>' +
+        '<label>Installed model<select></select></label>' +
+        '<div class="model-knobs"><label>Context tokens<input type="number" min="2048" step="1" max="1048576"></label>' +
+        '<label>Response tokens<input type="number" min="128" step="1" max="131072"></label>' +
+        '<label>Thinking<select></select></label></div>' +
+        '<div class="model-reading"></div><meter min="0" max="100"></meter><p aria-live="polite"></p>';
+      const [model, think] = box.querySelectorAll('select');
+      const [context, output] = box.querySelectorAll('input');
+      const readout = box.querySelector('.model-reading');
+      const message = box.querySelector('p');
+      const meter = box.querySelector('meter');
+      const description = box.querySelector('summary span');
+      box.querySelector('summary b').textContent = label;
+      model.add(new Option('Follow top bar', ''));
+      for (const item of available) model.add(new Option(item.name, item.name));
+      model.value = state.settings.profiles?.[task]?.model || '';
+      if (initial.model && state.settings.profiles?.[task]?.model && !model.value) {
+        model.add(new Option('Unavailable · ' + initial.model, initial.model));
+        model.value = initial.model;
+      }
+      context.value = initial.context;
+      output.value = initial.output;
+      let details = {};
+      let error = '';
+      let changed = false;
+      let reset = false;
+      function clearTask() {
+        reset = true;
+        changed = false;
+        model.value = '';
+        const defaults = budget({ ...state.settings, profiles: {} }, task, state.model);
+        context.value = defaults.context;
+        output.value = defaults.output;
+        inspect();
+      }
+      function modes(selected) {
+        think.replaceChildren(new Option('Auto', 'auto'));
+        for (const value of details.thinking || []) {
+          think.add(new Option(value === true ? 'On' : value === false ? 'Off' : String(value), String(value)));
+        }
+        if (selected !== 'auto' && ![...think.options].some(o => o.value === selected)) {
+          think.add(new Option('Unavailable · ' + selected, selected));
+        }
+        think.value = selected;
+      }
+      function read() {
+        return { model: model.value, context: Number(context.value), output: Number(output.value), thinking: think.value };
+      }
+      function draw() {
+        const p = read();
+        const limits = budget({ profiles: { [task]: p } }, task, $('set-model').value, details.maximum);
+        const item = available.find(m => m.name === limits.model);
+        description.textContent = (p.model || 'Top bar') + ' · ' + nf(p.context) + ' / ' + nf(p.output);
+        meter.value = Math.min(100, 100 * p.output / Math.max(p.context, 1));
+        const facts = [item?.size && gib(item.size) + ' on disk',
+          details.maximum && nf(details.maximum) + ' max tokens',
+          details.loadedContext && nf(details.loadedContext) + ' loaded',
+          details.vram && gib(details.vram) + ' in VRAM'];
+        readout.textContent = facts.filter(Boolean).join(' · ') || error || 'Inspecting model…';
+        const mode = p.thinking !== 'auto' && !details.thinking?.some(v => String(v) === p.thinking);
+        const problem = limits.error || (mode && 'Choose an available thinking mode.') ||
+          (details.chat === false && 'Select a text generation model.') ||
+          (!context.checkValidity() || !output.checkValidity() || !p.output || !p.context ? 'Check token values.' : '');
+        message.classList.toggle('bad', !!problem);
+        message.textContent = problem || ('≈ ' + nf(limits.inputWords) + ' words in · ≈ ' +
+          nf(limits.outputWords) + ' words out' + (task === 'review' ? ' · one call per section' : '') +
+          (details.thinking?.length ? '' : ' · automatic thinking only'));
+        return problem;
+      }
+      async function inspect(mode = 'auto') {
+        const name = model.value || $('set-model').value;
+        const item = available.find(m => m.name === name);
+        details = {};
+        error = item ? '' : 'Choose an installed local model for task controls.';
+        modes(mode);
+        draw();
+        if (!item) return;
+        try {
+          const result = await api('/models/inspect', { method: 'POST', body: { model: name } });
+          if ((model.value || $('set-model').value) !== name) return;
+          details = result;
+          modes(think.value || mode);
+        } catch (e) { error = e.message; }
+        draw();
+      }
+      box.oninput = () => { changed = true; draw(); };
+      model.onchange = () => { changed = true; inspect(); };
+      const test = document.createElement('button');
+      const result = document.createElement('p');
+      test.className = 'btn ghost sm';
+      test.type = 'button';
+      test.textContent = 'Measure speed';
+      result.setAttribute('role', 'status');
+      box.append(test, result);
+      test.onclick = async () => {
+        const profile = read();
+        const name = profile.model || $('set-model').value;
+        const issue = draw();
+        if (issue) return;
+        if (!localModel(name)) return toast('Select a local model first.', 'err');
+        test.disabled = true;
+        result.textContent = 'Loading model and timing a short sample…';
+        try {
+          const sample = await api('/models/sample', { method: 'POST', body: { model: name, profile } });
+          if (JSON.stringify(profile) !== JSON.stringify(read())) return;
+          details = sample;
+          draw();
+          const stats = sample.stats;
+          if (!stats?.rate) throw new Error('This runner did not report generation timing.');
+          const seconds = profile.output / stats.rate;
+          result.textContent = name + ' · ' + stats.rate.toFixed(1) + ' tokens/s · ' +
+            stats.generated + ' tokens produced ' + sample.words + ' visible words in ' +
+            stats.seconds.toFixed(1) + ' s. At this speed, the full response budget takes ≈ ' +
+            Math.ceil(seconds) + ' s plus prompt processing and model loading.';
+        } catch (e) { result.textContent = e.message; }
+        finally { test.disabled = false; }
+      };
+      box.addEventListener('input', () => { result.textContent = ''; });
+      rows.set(task, { read, draw, box, inspect, reset: clearTask, enabled: () => changed || (!reset && !!state.settings.profiles?.[task]) });
+      root.append(box);
+      inspect(initial.thinking);
+    }
+  }
+
+  $('set-model').addEventListener('change', () => {
+    for (const row of rows.values()) if (!row.read().model) row.inspect();
+  });
+
+  function collect() {
+    const profiles = {};
+    for (const [task, row] of rows) {
+      if (!row.enabled()) continue;
+      const problem = row.draw();
+      if (problem) {
+        row.box.open = true;
+        row.box.scrollIntoView({ block: 'center' });
+        throw new Error(tasks[task] + ' · ' + problem);
+      }
+      profiles[task] = row.read();
+    }
+    return profiles;
+  }
+
+  function showBudget() {
+    const ch = currentChapter();
+    const target = $('chapterBudget');
+    target.hidden = !ch;
+    if (!ch) return;
+    const editor = $('editor');
+    const selection = editor.value.slice(editor.selectionStart, editor.selectionEnd);
+    const words = (selection || editor.value).match(/\S+/g)?.length || 0;
+    const b = budget(state.settings, selection ? 'refine' : 'draft', state.model);
+    const nearby = state.settings.context?.localWords || 350;
+    const prefix = selection ? editor.value.slice(0, editor.selectionStart) : editor.value;
+    const input = Math.min(nearby, (prefix.match(/\S+/g) || []).length);
+    const extra = selection && words > b.outputWords ? ' · Split this passage for a similar-length revision.' : '';
+    target.textContent = (selection ? 'Selection' : 'Chapter') + ' · ' + nf(words) + ' words   /   ' +
+      b.model + ' · ≈ ' + nf(b.inputWords) + ' words in · ≈ ' + nf(b.outputWords) + ' out' +
+      ' · ' + nf(input) + ' preceding words' + extra;
+    target.title = 'Estimates include room for instructions. The story bible and surrounding text also use input space.';
+  }
+
+  const safe = fn => async () => {
+    try { await fn(); } catch (e) { toast(e.message, 'err'); }
+  };
+  for (const scope of ['settings', 'library']) {
+    $('backup-' + scope).onclick = safe(async () => {
+      await flush();
+      const response = await fetch('/api/backup?scope=' + scope);
+      if (!response.ok) throw new Error((await response.json()).error);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = 'inkwell-' + scope + '.inkwell';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    });
+  }
+  $('restoreBackup').onclick = safe(async () => {
+    const file = $('backupFile').files[0];
+    if (!file) return toast('Choose an Inkwell backup first.', 'err');
+    if (!confirm('Restore saved settings and reload Inkwell? A full restore needs an empty library. Cloud access will be disabled.')) return;
+    await flush();
+    const response = await fetch('/api/backup/restore', {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || response.statusText);
+    location.reload();
+  });
+  return { open, collect, showBudget };
+}

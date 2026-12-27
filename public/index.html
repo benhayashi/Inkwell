@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="pageview.css" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖋️</text></svg>" />
+  <link rel="stylesheet" href="workshop.css">
 </head>
 <body>
 
@@ -25,6 +26,7 @@
     </div>
     <button class="railbtn" data-nav="home"><svg viewBox="0 0 24 24"><path d="M3 10l9-7 9 7v10a1 1 0 01-1 1h-5v-7H9v7H4a1 1 0 01-1-1z"/></svg><span>Home</span></button>
     <button class="railbtn" data-nav="outline"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.6"/><circle cx="18" cy="12" r="2.6"/><circle cx="6" cy="18" r="2.6"/><path d="M8.6 7.4l6.8 3.4M8.6 16.6l6.8-3.4"/></svg><span>Outline</span></button>
+    <button class="railbtn" data-nav="review" title="Review the manuscript"><svg viewBox="0 0 24 24"><path d="M4 4h14v7M4 4v16h7M7 8h8M7 12h4"/><circle cx="16" cy="16" r="4"/><path d="m19 19 3 3"/></svg><span>Review</span></button>
     <button class="railbtn" data-nav="notes"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5M8 13h8M8 17h6"/></svg><span>Notes</span></button>
     <button class="railbtn" data-nav="bible"><svg viewBox="0 0 24 24"><path d="M4 4h7a2 2 0 012 2v14a2 2 0 00-2-2H4z"/><path d="M20 4h-7a2 2 0 00-2 2v14a2 2 0 012-2h7z"/></svg><span>Bible</span></button>
     <button class="railbtn" data-nav="cards"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.4"/><rect x="13" y="4" width="8" height="7" rx="1.4"/><rect x="3" y="13" width="8" height="7" rx="1.4"/><rect x="13" y="13" width="8" height="7" rx="1.4"/></svg><span>Cards</span></button>
@@ -46,6 +48,7 @@
       </div>
       <div class="spacer"></div>
       <div class="modelpill"><span class="health" id="health">●</span><select id="modelSelect"></select></div>
+      <button class="btn ghost sm" id="saveBook" title="Save current work (Ctrl or Cmd + S)" hidden>Save</button>
       <button class="btn ghost" id="exportBtn" hidden>Export EPUB</button>
       <a class="iconbtn guidebtn" href="guide.html" target="_blank" rel="noopener" title="The Inkwell guide" aria-label="The Inkwell guide">?</a>
       <button class="iconbtn" id="settingsBtn" title="Settings">
@@ -179,11 +182,12 @@
             </div>
             <textarea id="editor" class="editor" spellcheck="true" placeholder="Start writing, or ask Inkwell to continue…"></textarea>
             <div class="editor-foot">
-              <span id="wordcount">0 words</span><span id="saveState"></span>
+              <span id="wordcount">0 words</span><span id="saveState"></span><button class="btn ghost sm" id="saveChapter">Save chapter</button>
             </div>
           </div>
           <aside class="aipanel">
             <div class="ai-actions">
+              <div id="chapterBudget"></div><div id="lastUsage" class="submeta" aria-live="polite"></div>
               <div class="selinfo" id="selInfo">Select a passage to revise it</div>
               <button class="btn ghost block" id="readAloudBtn" hidden>🔊 Read this aloud</button>
               <button class="btn primary block" data-action="continue">✍️ Continue writing</button>
@@ -268,9 +272,34 @@
         </section>
 
         <!-- NOTES -->
+        <section class="view" id="view-review" hidden>
+          <div class="pane narrow">
+            <div class="pane-head"><div><h1>Manuscript review</h1>
+              <div class="submeta">Check chapter transitions, pacing and continuity against the outline and story bible.</div></div>
+              <button class="btn ghost sm" id="saveReview">Save review</button></div>
+            <div class="card">
+              <fieldset id="reviewForm">
+                <label>Editorial brief for this book
+                  <textarea id="reviewBrief" rows="3" maxlength="2000" placeholder="Track when Anna learns the truth. Flag repeated reveals and slow scene openings."></textarea>
+                </label>
+                <div class="review-fields">
+                  <label>Review scope<select id="reviewScope"></select></label>
+                  <label>Section size in tokens<input type="number" id="reviewSize" min="128" max="12000" required></label>
+                </div>
+                <p class="sethint" id="reviewEstimate"></p>
+                <p class="sethint">Each section uses your brief, the story bible, a condensed outline and earlier recaps. Stop between calls or resume saved work. Editing a passage requires your approval.</p>
+                <button class="btn primary" id="reviewRun">Review or resume</button>
+              </fieldset>
+              <button class="btn ghost" id="reviewStop" hidden>Stop review</button>
+              <p id="reviewStatus" role="status"></p>
+            </div>
+            <div id="reviewList"></div>
+          </div>
+        </section>
+
         <section class="view" id="view-notes" hidden>
           <div class="pane narrow">
-            <div class="pane-head"><div><h1>Notes</h1><div class="submeta">Scratch space. Never sent to the model unless you paste it.</div></div><span class="submeta" id="notesSaved"></span></div>
+            <div class="pane-head"><div><h1>Notes</h1><div class="submeta">Scratch space. Never sent to the model unless you paste it.</div></div><div><span class="submeta" id="notesSaved"></span> <button class="btn ghost sm" id="saveNotes">Save notes</button></div></div>
             <textarea id="notesPad" class="notespad" placeholder="Ideas, research, fragments, things to fix…"></textarea>
           </div>
         </section>
@@ -487,14 +516,33 @@
         <div class="setrow slider"><span>Temperature</span><input type="range" id="set-temp" min="0" max="1.5" step="0.05"><output id="out-temp"></output></div>
         <div class="setrow slider"><span>Top-p</span><input type="range" id="set-topp" min="0.1" max="1" step="0.05"><output id="out-topp"></output></div>
         <div class="setrow slider"><span>Repeat penalty</span><input type="range" id="set-rep" min="1" max="1.5" step="0.02"><output id="out-rep"></output></div>
-        <div class="setrow slider"><span>Context window <em>(tokens)</em></span><input type="range" id="set-ctx" min="2048" max="32768" step="1024"><output id="out-ctx"></output></div>
-        <div class="setrow slider"><span>Response length <em>(tokens)</em></span><input type="range" id="set-pred" min="200" max="2000" step="50"><output id="out-pred"></output></div>
+        <div class="setrow slider"><span>Context window <em>(tokens)</em></span><input type="range" id="set-ctx" min="2048" max="131072" step="1024"><output id="out-ctx"></output></div>
+        <div class="setrow slider"><span>Response length <em>(tokens)</em></span><input type="range" id="set-pred" min="200" max="16400" step="50"><output id="out-pred"></output></div>
+      </section>
+
+      <section class="setsec">
+        <h3>Models by task</h3>
+        <p class="sethint">Choose an installed Ollama model for each job. Edits here override the general generation limits for that task. Save settings to apply them across books.</p>
+        <div id="modelProfiles"></div>
+        <p class="sethint">The context includes instructions, story memory, input and response. Estimates use English prose and reserve a third of the response for possible thinking unless disabled. Actual speed and usable context depend on the model, cache and GPU load.</p>
+        <button class="btn ghost sm" id="resetProfiles">Use general defaults for all tasks</button>
+      </section>
+      <section class="setsec">
+        <h3>Backup &amp; restore</h3>
+        <p class="sethint">Save settings before exporting. Library backups include books, notes, reviews, assets and settings. Cloud API keys and downloaded models stay on this machine.</p>
+        <div class="backup-buttons">
+          <button class="btn ghost sm" id="backup-settings">Export settings</button>
+          <button class="btn ghost sm" id="backup-library">Export library</button>
+        </div>
+        <label>Restore a backup<input type="file" id="backupFile" accept=".inkwell"></label>
+        <button class="btn ghost sm" id="restoreBackup">Restore &amp; reload</button>
+        <p class="sethint">A full restore requires an empty library. A settings backup replaces saved preferences only. Cloud access starts disabled after restore.</p>
       </section>
 
       <section class="setsec">
         <h3>What the model is told</h3>
         <p class="sethint">Trim these if generations feel slow — everything here is sent on every request.</p>
-        <div class="setrow slider"><span>Surrounding prose <em>(words)</em></span><input type="range" id="set-local" min="100" max="1200" step="50"><output id="out-local"></output></div>
+        <div class="setrow slider"><span>Surrounding prose <em>(words)</em></span><input type="range" id="set-local" min="100" max="24000" step="50"><output id="out-local"></output></div>
         <label class="setcheck"><input type="checkbox" id="set-bible"> Send the story bible (characters, locations, lore)</label>
         <label class="setcheck"><input type="checkbox" id="set-summary"> Send the running “story so far” summary</label>
         <label class="setcheck"><input type="checkbox" id="set-autosummary"> Keep that summary current automatically — when you leave a chapter you've added to, fold it in</label>
@@ -647,9 +695,11 @@
   </div>
   <div class="modal-body">
     <fieldset id="importSource">
-      <label>UTF-8 text or Markdown · up to 4 MB
-        <input type="file" id="importFile" accept=".txt,.md,.markdown,text/plain,text/markdown">
+      <label>Text, Markdown or DOCX · up to 4 MB
+        <input type="file" id="importFile" accept=".txt,.docx,.md,.markdown,text/plain,text/markdown">
       </label>
+      <label>Or paste text or Markdown<textarea id="importPaste" rows="3" placeholder="Paste a draft, then preview the chapters"></textarea></label>
+      <button class="btn ghost sm" id="previewPaste">Preview pasted text</button>
       <label>Book title<input id="importTitle" required></label>
       <label>Chapter breaks
         <select id="importMode">
@@ -672,6 +722,7 @@
   </div>
 </dialog>
 
+<script src="vendor/jszip.min.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -1,3 +1,6 @@
+import { setupProfiles } from './profiles.js';
+import { setupReview } from './review.js';
+import { budget } from './budget.js';
 import { setupImport } from './import.js';
 // Inkwell frontend. Vanilla ES modules — no build step, works offline.
 
@@ -250,6 +253,7 @@ const SET_FIELDS = [
   ['set-measure', 'out-measure', 'editor', 'measure', (v) => v + 'ch'],
 ];
 
+let profiles, review;
 function openSettings() {
   const s = state.settings;
   if (!s) return toast('Settings unavailable.', 'err');
@@ -267,6 +271,7 @@ function openSettings() {
   renderVoiceSettings();
   renderImageSettings();
   renderConn();
+  profiles.open();
   $('settingsModal').hidden = false;
 }
 
@@ -484,7 +489,7 @@ async function testImageBackend() {
   try {
     // Save first: health is checked server-side against the stored config, so
     // an untested edit in the box would otherwise be ignored.
-    state.settings = await api('/settings', { method: 'PUT', body: collectSettings() });
+    state.settings = await api('/settings', { method: 'PUT', body: { ...collectSettings(), profiles: profiles.collect() } });
     const h = await api('/image/health');
     if (!h.enabled) return (status.innerHTML = '<span class="bad">● turned off</span>');
     if (!h.ok) {
@@ -611,7 +616,7 @@ function collectSettings() {
 }
 
 async function saveSettings() {
-  state.settings = await api('/settings', { method: 'PUT', body: collectSettings() });
+  state.settings = await api('/settings', { method: 'PUT', body: { ...collectSettings(), profiles: profiles.collect() } });
   state.model = state.settings.defaultModel || state.model;
   applySettings();
   // Cloud config changes the model list, so rebuild it before closing.
@@ -776,6 +781,15 @@ function readAloud() {
 function go(view) {
   if (view !== 'home' && !state.book) view = 'home';
   // Leaving the editor is the natural moment to update the book's memory.
+  if (state.view === 'review' && view !== 'review') {
+    if (!review.busy()) review.save().catch(e => toast('Review save failed: ' + e.message, 'err'));
+    review.stop();
+  }
+  if (view !== 'write' && state.view === 'write') {
+    currentAbort?.abort();
+    closeComposer();
+    closeSuggestion();
+  }
   if (state.view === 'write' && view !== 'write') foldOnLeave(state.chapterId);
   state.view = view;
   els('.view').forEach((v) => (v.hidden = true));
@@ -790,6 +804,8 @@ function go(view) {
   $('seg').hidden = !hasBook;
   $('bookTitleInput').hidden = !hasBook;
   $('exportBtn').hidden = !hasBook;
+  $('saveBook').hidden = !hasBook || view === 'home';
+  if (view === 'review') review.render();
   // Mobile chrome: the interview drawer only exists on the outline, and the AI
   // panel only on the writing view.
   $('ctxBtn').hidden = !hasBook || view !== 'outline';
@@ -865,6 +881,8 @@ function renderSidebarBooks() {
 async function openBook(id) {
   const previousId = state.book?.meta.id;
   state.interviewRequest?.abort();
+  await flushEdits();
+  review.stop();
   state.book = await api('/books/' + id);
   if (previousId !== id) $('answerInput').value = '';
   $('skipQBtn').disabled = $('askThisBtn').disabled = $('startInterviewBtn').disabled = false;
@@ -1292,7 +1310,13 @@ async function askNext() {
 }
 
 // Block a generation before it 500s if the chosen model isn't installed.
-function ensureModel(errEl, retry) {
+function ensureModel(errEl, retry, task = 'plan') {
+  const assigned = state.settings.profiles?.[task]?.model;
+  if (assigned) {
+    if (modelInstalled(assigned)) return true;
+    showPlanError(errEl, new Error("model '" + assigned + "' not found"), retry);
+    return false;
+  }
   if (state.model && modelInstalled(state.model)) return true;
   const first = state.models[0]?.name;
   if (!state.models.length) {
@@ -1407,7 +1431,7 @@ function refineBackToNotes() {
 async function runRefine() {
   const notes = $('refineNotes').value.trim();
   if (!notes) return toast('Add a note describing what to change.', 'err');
-  if (!state.model || !modelInstalled(state.model)) return toast('Pick an installed model first (top-right).', 'err');
+  if (!modelInstalled(budget(state.settings, 'refine', state.model).model)) return toast('Pick an installed model first (top-right).', 'err');
   const btn = $('refineRun');
   btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Refining the structure…';
   const m = state.book.meta;
@@ -1862,24 +1886,65 @@ async function stopDrawing() {
 //  WRITE
 // ============================================================
 function renderWrite() {
+  $('lastUsage').textContent = '';
   if (!state.chapterId) state.chapterId = chapters()[0]?.id || null;
   const ch = currentChapter();
   renderChapterRail();
   $('ed-chapter-title').placeholder = unit('Chapter') + ' title';
-  if (!ch) { $('editor').value = ''; $('ed-chapter-title').value = ''; $('ed-chapter-summary').textContent = ''; renderIllustration(); return; }
+  if (!ch) { profiles.showBudget(); $('editor').value = ''; $('ed-chapter-title').value = ''; $('ed-chapter-summary').textContent = ''; renderIllustration(); return; }
   $('ed-chapter-title').value = ch.title || '';
   $('ed-chapter-summary').textContent = ch.summary || '';
   $('editor').value = ch.content || '';
   renderIllustration();
   updateWordcount(); updateSelInfo();
+  profiles.showBudget();
 }
 
 function updateWordcount() { $('wordcount').textContent = nf(wc($('editor').value)) + ' words'; }
 
 // Capture edits while the editor still belongs to this chapter. Each chapter
 // has its own timer so typing in the next one cannot cancel this save.
-const chapterSaves = new WeakMap();
+const pendingEdits = new Map();
 const bookWrites = new WeakMap();
+function queueField(book, field, delay) {
+  const key = book.meta.id + '/' + (field.id || field);
+  clearTimeout(pendingEdits.get(key)?.timer);
+  const change = { book, field };
+  change.timer = setTimeout(() => commitField(key, change).catch(e => toast(e.message, 'err')), delay);
+  pendingEdits.set(key, change);
+}
+
+function commitField(key, change) {
+  clearTimeout(change.timer);
+  const { book, field } = change;
+  const previous = bookWrites.get(book) || Promise.resolve();
+  const write = previous.catch(() => {}).then(async () => {
+    const path = '/books/' + book.meta.id;
+    if (field === 'notes') {
+      await api(path + '/notes', { method: 'PUT', body: { notes: book.notes } });
+      if (book === state.book) $('notesSaved').textContent = 'saved ✓';
+    } else if (field === 'title') {
+      await api(path + '/meta', { method: 'PATCH', body: { title: book.meta.title } });
+      await loadLibrary();
+    } else {
+      await saveChapter(book, field);
+    }
+    if (pendingEdits.get(key) === change) pendingEdits.delete(key);
+  });
+  bookWrites.set(book, write);
+  return write;
+}
+
+async function flushEdits() {
+  const book = state.book;
+  if (!book) return;
+  for (const [key, change] of [...pendingEdits]) {
+    if (pendingEdits.get(key) === change) await commitField(key, change);
+  }
+  if (state.view === 'review' && !review.busy()) await review.save(book);
+  if (state.view === 'bible') await saveBible();
+}
+
 function saveChapterDebounced() {
   const book = state.book;
   const ch = currentChapter();
@@ -1888,14 +1953,7 @@ function saveChapterDebounced() {
   ch.title = $('ed-chapter-title').value;
   $('saveState').textContent = 'saving…';
 
-  if (!chapterSaves.has(ch)) {
-    chapterSaves.set(ch, debounce(() => {
-      // Serialize chapter saves because titles share the book's outline file.
-      const previous = bookWrites.get(book) || Promise.resolve();
-      bookWrites.set(book, previous.then(() => saveChapter(book, ch)));
-    }, 900));
-  }
-  chapterSaves.get(ch)();
+  queueField(book, ch, 900);
 }
 
 async function saveChapter(book, ch) {
@@ -1915,7 +1973,7 @@ async function saveChapter(book, ch) {
     if (state.view === 'pages') renderPages();
   } catch {
     if (book === state.book && ch === currentChapter()) $('saveState').textContent = 'save failed';
-    toast('Could not save ' + title + '. Check your connection and retry.', 'err');
+    throw new Error('Could not save ' + title + '. Check your connection and retry.');
   }
 }
 
@@ -1963,11 +2021,13 @@ async function foldChapter(ch, { force = false } = {}) {
   if (!ch || !state.book || folding) return false;
   if (!force && !foldable(ch)) return false;
   if (wc(ch.content) < FOLD_MIN_WORDS) return false;
-  if (!state.model || !modelInstalled(state.model)) return false;
+  if (!modelInstalled(budget(state.settings, 'review', state.model).model)) return false;
 
   folding = true;
   setMemoryStatus('folding in ' + (ch.title || 'chapter') + '…');
   try {
+    const book = state.book;
+    const original = ch.content;
     const data = await api('/summary', {
       method: 'POST',
       body: {
@@ -1977,6 +2037,7 @@ async function foldChapter(ch, { force = false } = {}) {
         newChapterText: ch.content,
       },
     });
+    if (state.book !== book || original !== ch.content) return false;
     if (!data.summary) throw new Error('empty summary');
 
     // Re-read the bible first: the author may have edited it while this ran.
@@ -2014,7 +2075,7 @@ async function foldEverything() {
   const btn = $('foldMemoryBtn');
   const pending = chapters().filter((c) => wc(c.content) >= FOLD_MIN_WORDS && (c.summarizedWords || 0) < wc(c.content));
   if (!pending.length) return toast('Memory is already up to date.', 'ok');
-  if (!ensureModel('outlineErr', foldEverything)) return toast('Pick an installed model first.', 'err');
+  if (!ensureModel('outlineErr', foldEverything, 'review')) return toast('Pick an installed model first.', 'err');
 
   btn.disabled = true;
   let done = 0;
@@ -2034,7 +2095,11 @@ let currentAbort = null;
 async function runAI(action) {
   const ch = currentChapter();
   if (!ch) return toast(`Add a ${unit('chapter')} first.`, 'err');
+  profiles.showBudget();
   const editor = $('editor');
+  const source = editor.value;
+  const bookId = state.book.meta.id;
+  const chapterId = ch.id;
   const instruction = $('ai-instruction').value.trim();
 
   let selection = '', priorText = editor.value, followingText = '';
@@ -2043,6 +2108,10 @@ async function runAI(action) {
   if (action === 'revise') {
     const rv = state.revision;
     if (!rv?.original) return toast('Select a passage first.', 'err');
+    if (rv.chapterId !== ch.id || rv.bookId !== bookId || rv.source !== source) {
+      closeComposer();
+      return toast('Select the updated passage and reopen the notes.', 'err');
+    }
     selection = rv.original; selStart = rv.selStart; selEnd = rv.selEnd;
     notes = rv.notes; previousAttempt = rv.previousAttempt;
     priorText = editor.value.slice(0, rv.selStart);
@@ -2058,6 +2127,7 @@ async function runAI(action) {
     priorText = editor.value.slice(0, caret);
   }
 
+  state.lastSuggestion = null;
   openSuggestion();
   $('sug-body').textContent = '';
   $('sug-label').innerHTML = '<span class="spin"></span> ' + labelFor(action);
@@ -2083,11 +2153,21 @@ async function runAI(action) {
       const lines = buf.split('\n'); buf = lines.pop();
       for (const line of lines) {
         if (!line.trim()) continue;
-        try { acc += JSON.parse(line).message?.content || ''; } catch {}
+        const packet = JSON.parse(line);
+        if (packet.error) throw new Error(packet.error);
+        if (packet.phase && !acc) $('sug-label').textContent = 'Thinking…';
+        acc += packet.message?.content || '';
+        if (packet.metrics) {
+          const m = packet.metrics;
+          const rate = m.rate ? ' · ' + m.rate.toFixed(1) + ' tokens/s' : '';
+          $('lastUsage').textContent = m.model + ' · ' + (m.input ?? '?') + ' in · ' +
+            (m.generated ?? '?') + ' generated' + rate + (m.reason === 'length' ? ' · limit reached' : '');
+        }
       }
       renderSuggestion(action, acc, selection);
       $('sug-body').scrollTop = $('sug-body').scrollHeight;
     }
+    if (!acc.trim()) throw new Error('No final text. Allow more response tokens or reduce thinking.');
     let finalText = acc.trim();
     if (action === 'rewrite' || action === 'expand' || action === 'revise') {
       finalText = spliceClean(finalText, priorText, followingText);
@@ -2095,7 +2175,7 @@ async function runAI(action) {
     renderSuggestion(action, finalText, selection);
     $('sug-body').scrollTop = 0; // streaming scrolled to the bottom; show the start
     $('sug-label').textContent = labelFor(action);
-    state.lastSuggestion = { action, text: finalText, selection, selStart, selEnd, caret };
+    state.lastSuggestion = { source, bookId, chapterId, action, text: finalText, selection, selStart, selEnd, caret };
     $('sug-again').hidden = action !== 'revise';
   } catch (e) {
     if (e.name === 'AbortError') return;
@@ -2119,19 +2199,21 @@ function acceptSuggestion() {
   const s = state.lastSuggestion;
   if (!s?.text) return;
   const editor = $('editor'), v = editor.value;
+  if (s.chapterId !== state.chapterId || s.bookId !== state.book.meta.id || s.source !== editor.value) {
+    closeSuggestion();
+    return toast('The original passage changed. Make a new suggestion before accepting.', 'err');
+  }
   if (s.action === 'continue' || s.action === 'describe') {
     const at = s.action === 'describe' && s.caret != null ? s.caret : v.length;
     const before = v.slice(0, at);
     const sep = before && !before.endsWith('\n') ? '\n\n' : '';
     editor.value = before + sep + s.text + v.slice(at);
   } else {
-    let start = s.selStart, end = s.selEnd;
-    if (!(start != null && v.slice(start, end) === s.selection)) {
-      start = v.indexOf(s.selection);
-      end = start === -1 ? -1 : start + s.selection.length;
+    const { selStart, selEnd, selection } = s;
+    if (selStart == null || selEnd == null || v.slice(selStart, selEnd) !== selection) {
+      return toast('Select this passage again to refresh the suggestion.', 'err');
     }
-    if (start === -1) { editor.value = v + '\n\n' + s.text; toast('Original passage moved — appended instead.', 'err'); }
-    else editor.value = v.slice(0, start) + s.text + v.slice(end);
+    editor.value = v.slice(0, selStart) + s.text + v.slice(selEnd);
   }
   updateWordcount(); saveChapterDebounced(); closeSuggestion();
   state.revision = null;
@@ -2247,7 +2329,7 @@ function openComposer(mode = 'new') {
     const start = e.selectionStart, end = e.selectionEnd;
     const original = e.value.slice(start, end);
     if (!original.trim()) return toast('Select the passage you want to revise first.', 'err');
-    state.revision = { selStart: start, selEnd: end, original, notes: '', previousAttempt: null };
+    state.revision = { bookId: state.book.meta.id, chapterId: state.chapterId, source: e.value, selStart: start, selEnd: end, original, notes: '', previousAttempt: null };
     $('nc-title').textContent = 'Your notes on this passage';
     $('nc-excerpt').textContent = original;
     $('nc-run').textContent = 'Revise this passage →';
@@ -2360,9 +2442,41 @@ const doExport = () => { window.location = '/api/books/' + state.book.meta.id + 
 //  WIRING
 // ============================================================
 function wire() {
+  profiles = setupProfiles({ api, state, currentChapter, toast, flush: flushEdits });
+  review = setupReview({
+    api, state, toast, flush: flushEdits,
+    edit(id, part) {
+      state.chapterId = id;
+      go('write');
+      const editor = $('editor');
+      if (window.matchMedia('(max-width: 900px)').matches) {
+        if (!document.querySelector('.aipanel').classList.contains('open')) $('aiFab').click();
+      }
+      editor.focus();
+      editor.setSelectionRange(part.start, part.end);
+      openComposer('new');
+      $('nc-notes').value = part.notes;
+    },
+  });
+  $('saveBook').onclick = $('saveChapter').onclick = $('saveNotes').onclick = async () => {
+    if (state.view === 'review' && review.busy()) return toast('Review saves each section as it finishes.');
+    await flushEdits();
+    toast('Saved to disk.', 'ok');
+  };
+  document.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return;
+    e.preventDefault();
+    if (!$('settingsModal').hidden) $('setSave').click();
+    else if (state.book && !document.querySelector('dialog[open]')) $('saveBook').click();
+  });
+  for (const event of ['select', 'keyup', 'input', 'mouseup']) {
+    $('editor').addEventListener(event, profiles.showBudget);
+  }
+
   setupImport({
     api,
-    selectedModel: () => state.models.find(m => m.name === state.model && !isCloud(m.name))?.name,
+    settings: () => state.settings,
+    selectedModel: () => budget(state.settings, 'review', state.model).model,
     onCreated: async (id) => {
       state.mapMode = 'list';
       await loadLibrary();
@@ -2372,7 +2486,7 @@ function wire() {
   });
   els('.railbtn').forEach((b) => (b.onclick = () => go(b.dataset.nav)));
   els('#seg button').forEach((b) => (b.onclick = () => go(b.dataset.seg)));
-  $('modelSelect').onchange = (e) => { state.model = e.target.value; localStorage.setItem('inkwell.model', state.model); };
+  $('modelSelect').onchange = (e) => { state.model = e.target.value; localStorage.setItem('inkwell.model', state.model); profiles.showBudget(); };
   // settings
   $('settingsBtn').onclick = openSettings;
   $('themeGrid').onclick = (e) => {
@@ -2381,8 +2495,14 @@ function wire() {
     renderThemePicker(card.dataset.themeChoice);
     document.documentElement.dataset.theme = card.dataset.themeChoice;
   };
+  document.addEventListener('selectionchange', () => {
+    if (state.view === 'write' && document.activeElement === $('editor')) profiles.showBudget();
+  });
   $('setClose').onclick = $('setCancel').onclick = closeSettings;
-  $('setSave').onclick = saveSettings;
+  $('setSave').onclick = async () => {
+    try { await saveSettings(); profiles.showBudget(); }
+    catch (error) { toast(error.message, 'err'); }
+  };
   $('setReset').onclick = resetSettings;
   $('set-refresh').onclick = async () => { await refreshProvider(); renderConn(); toast('Models refreshed.'); };
   $('set-cloud-enabled').addEventListener('change', (e) => { $('cloudBox').hidden = !e.target.checked; });
@@ -2499,12 +2619,12 @@ function wire() {
     if (state.book.meta.premise) askNext();
   };
 
-  $('bookTitleInput').oninput = debounce(async () => {
-    if (!state.book) return;
-    state.book.meta.title = $('bookTitleInput').value;
-    await api('/books/' + state.book.meta.id + '/meta', { method: 'PATCH', body: { title: state.book.meta.title } });
-    await loadLibrary();
-  }, 700);
+  $('bookTitleInput').oninput = () => {
+    const book = state.book;
+    if (!book) return;
+    book.meta.title = $('bookTitleInput').value;
+    queueField(book, 'title', 700);
+  };
 
   // mobile drawers
   $('menuBtn').onclick = () => openDrawer('sidebar');
@@ -2594,6 +2714,7 @@ function wire() {
 
   // write
   $('editor').addEventListener('input', () => {
+    profiles.showBudget();
     // Keep the in-memory chapter current immediately; the network save is the
     // part that waits. Otherwise leaving a chapter can fold in stale text.
     const ch = currentChapter();
@@ -2653,11 +2774,11 @@ function wire() {
   $('illusPreview').onclick = (e) => { if (e.target.closest('[data-redraw]')) drawSpread(); };
 
   // notes
-  $('notesPad').addEventListener('input', debounce(async () => {
+  $('notesPad').oninput = () => {
     state.book.notes = $('notesPad').value;
-    await api('/books/' + state.book.meta.id + '/notes', { method: 'PUT', body: { notes: state.book.notes } });
-    $('notesSaved').textContent = 'saved ✓';
-  }, 800));
+    $('notesSaved').textContent = 'saving…';
+    queueField(state.book, 'notes', 800);
+  };
 
   // export
   $('exportBtn').onclick = doExport;

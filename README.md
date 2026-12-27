@@ -96,9 +96,67 @@ Built as a smarter, personal alternative to Sudowrite. The difference is the
 - **Everything is a file** — each book is a folder of Markdown + JSON on disk.
   Portable, backup-able, git-able.
 
+## Local writing studio
+
+Start with **Settings → Models by task**. Each task can use a downloaded Ollama model, context length, response ceiling and supported thinking mode. A task with no override follows the top bar and its normal defaults. Save settings after editing. Switching large models between calls can take longer than generating a short answer.
+
+| Task | Starting context / response tokens | How to use it |
+| --- | --- | --- |
+| Planning & outline | 32,768 / 4,096 | Design the outline and seed the story bible. |
+| Draft & continue | 16,384 / 2,048 | Continue a scene. Increase surrounding prose in Settings to include more of the current chapter. |
+| Rewrite & refine | 32,768 / 4,096 | Select a scene or a short chapter and give precise editorial instructions. |
+| Review & import | 16,384 / 2,048 | Extract summaries and check flow. Start with 3,000-token sections. |
+
+These are starting points for experiments. Use **Measure speed** in the task panel to run a short synthetic paragraph on the selected model. The panel shows Ollama's advertised maximum, current loaded window and VRAM use when reported. The sample reports generation speed and total elapsed time. A 30 GB file on a 64 GB GPU leaves room for overhead, cache and other processes. Choose the window by testing the actual runner. A larger window can increase memory use and latency.
+
+For example, 32,768 context tokens with 4,096 response tokens and 512 tokens of instruction allowance leave about 28,160 tokens for other input. With thinking off, 4,096 generated tokens can hold roughly 2,860 English words. A 4,000-word rewrite will usually fit better as two passages. The prose estimate is approximate. Thinking uses part of the same response budget. The writing panel reports actual prompt and generated tokens and speed when Ollama returns them. Review thinking modes with **Auto** first. Reasoning stays out of the draft. Pick a supported mode from the inspected model's menu.
+
+### Review and revise
+
+1. From Home, import TXT, Markdown or DOCX, or paste a draft. DOCX import reads the main text and heading styles. Check the chapter breaks, especially when a book uses custom headings. Import with or without automated outline extraction.
+2. Open **Review** and enter an editorial brief. Choose one chapter or the full manuscript. Section size is an approximate token ceiling. Inkwell divides long chapters at paragraphs or words, keeps a condensed outline and story bible in context, and passes observed events forward in reading order. A small context retains less history.
+3. Run the review. Each completed section saves to the book. Stop and resume with the same settings. Rerun after changing prose or the brief. Review the evidence and edit the notes. **Open in Write** selects the source passage and fills the revision composer. Approve a suggestion to change the prose. You can also copy the recaps into the chapter outline with confirmation.
+4. Use **Save chapter**, **Save notes**, **Save review**, the top-bar **Save** or Ctrl/Cmd+S. The editor also autosaves. Save edited settings before exporting them.
+
+### Docker testing
+
+From the checkout, with Docker Compose and an Ollama server reachable from the container:
+
+~~~sh
+mkdir -p ./data
+docker compose up -d --build
+~~~
+
+Open **http://127.0.0.1:4322**. The container runs the studio. Ollama and model weights live on the host. To change the defaults, set environment variables in an ignored .env file:
+
+~~~ini
+INKWELL_PORT=4322
+INKWELL_OLLAMA_URL=http://host.docker.internal:11434
+INKWELL_DATA=./data
+INKWELL_UID=1000
+INKWELL_GID=1000
+~~~
+
+Set the UID and GID to the output of id -u and id -g for the local account that owns the directory. On Linux use a host address Ollama accepts from Docker. The settings file and books are under the mounted directory. Recreating the container keeps this directory. For a clean test, use another empty directory and project name.
+
+~~~sh
+mkdir -p ./data/clean
+INKWELL_DATA=./data/clean INKWELL_PORT=4323 docker compose -p inkwell-clean up -d --build
+~~~
+
+Use **Settings → Backup & restore** to download the library or just the settings. Keep the .inkwell file outside the directory you intend to remove. A library includes profiles, all chapters, outlines, illustrations, notes, bibles, plans and saved reviews. Settings export uses the last saved values. An empty library is required to restore a full archive. Choose the file and use **Restore & reload**. A settings-only restore preserves manuscripts. Restore disables cloud generation and omits cloud keys, installed models and drawing binaries. The portable format is gzip-compressed JSON, limited to 128 MiB expanded. For larger libraries copy the mounted folder while stopped.
+
+Stop only the disposable project and remove its local image with:
+
+~~~sh
+docker compose -p inkwell-clean down --rmi local
+~~~
+
+The checkout contains **AGENTS.md** and **GEMINI.md** for local coding agents. Point the editor or agent at the project root. Docker builds from the code in this directory and runs as an unprivileged UID. Manuscripts, backups and .env stay outside the image and Git.
+
 ## Bring in an existing manuscript
 
-In **Home → Import manuscript**, choose a UTF-8 text or Markdown file (up to 4 MB and
+In **Home → Import manuscript**, choose text, Markdown or DOCX (up to 4 MB and
 500 chapters). Use numbered chapter lines such as `Chapter 1: Departure` or Markdown
 headings such as `## Departure`. Check the preview for accidental breaks. If a story
 has no headings, choose **Keep as one chapter**. The importer treats headings as titles
