@@ -32,12 +32,16 @@ jobs:
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           pinned="$image:sha-$GITHUB_SHA"
-          docker build --pull --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$pinned" .
+          # Publish a single Linux manifest, without an additional attestation index.
+          docker build --pull --provenance=false --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$pinned" .
           docker run --rm --detach --name inkwell-check -p 127.0.0.1:4321:4321 "$pinned"
           trap 'docker stop inkwell-check' EXIT
           curl -fsS --retry 15 --retry-delay 1 --retry-all-errors --max-time 3 \
             http://127.0.0.1:4321/api/books || { docker logs inkwell-check; exit 1; }
           echo "$PACKAGE_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$pinned"
+          push_image() {
+            docker push "$1" || { sleep 5; docker push "$1"; }
+          }
+          push_image "$pinned"
           docker tag "$pinned" "$image:latest"
-          docker push "$image:latest"
+          push_image "$image:latest"
