@@ -24,7 +24,7 @@ import { buildWriteMessages } from '../lib/context.js';
 import { resolveAutoThink, taskFor } from '../lib/workflow.js';
 import { budget } from '../public/budget.js';
 import { diffStats, wordDiff } from '../public/diff.js';
-import { collectIncludedFindings, prepareRevisions, runSpecialistDesk } from '../public/editorial.js';
+import { collectIncludedFindings, prepareRevisions, runSpecialistDesk, synthesizeRevisionPlan } from '../public/editorial.js';
 import { sections } from '../public/review.js';
 
 async function freePort() {
@@ -401,4 +401,140 @@ test('review budget defaults to 4096, respects higher num_predict, and auto-thin
   assert.equal(memFail.status, 502, errText);
   const errBody = JSON.parse(errText);
   assert.match(errBody.error, /thinking consumed/i);
+});
+
+test('large finding sets (236 across 8 chapters) prioritize high severity and run map-reduce plan synthesis', async (t) => {
+  const findings236 = Array.from({ length: 236 }, (_, i) => ({
+    chapterId: `ch-${(i % 8) + 1}`,
+    lens: 'pacing',
+    severity: i === 235 ? 'high' : i % 3 === 0 ? 'medium' : 'low',
+    category: i === 235 ? 'CriticalCanon' : 'Pacing',
+    issue: `Issue ${i}`,
+    suggestion: `Fix ${i}`,
+  }));
+  const msg = revisionPlanMessages({
+    brief: 'Tighten.',
+    chapters: [{ id: 'ch-8', number: 8, title: 'Ch 8' }],
+    findings: findings236,
+    maxDirectives: 5,
+    mode: 'chapter',
+  });
+  // Critical finding #235 must be prioritized ahead of low/medium findings
+  assert.match(msg[1].content, /CriticalCanon/);
+  assert.match(msg[0].content, /at most 5 merged/);
+
+  const book = {
+    review: { brief: 'Tighten arc.', desk: {} },
+    outline: { chapters: Array.from({ length: 8 }, (_, i) => ({ id: `ch-${i + 1}`, title: `Chapter ${i + 1}`, content: 'x' })) },
+  };
+  for (let c = 0; c < 8; c++) {
+    const chId = `ch-${c + 1}`;
+    const count = c < 4 ? 30 : 29;
+    book.review.desk[chId] = {
+      lenses: {
+        pacing: {
+          parts: [{
+            start: 0, end: 1, summary: 's',
+            findings: Array.from({ length: count }, (_, j) => ({
+              id: `${chId}-${j}`, lens: 'pacing', severity: j === 0 ? 'high' : 'medium',
+              category: 'Hook', quote: 'q', issue: `i-${c}-${j}`, suggestion: `s-${c}-${j}`, included: true,
+            })),
+          }],
+        },
+      },
+    };
+  }
+  const reqs = [];
+  const plan = await synthesizeRevisionPlan({
+    book,
+    b: { model: 'qwen4:latest' },
+    scope: '',
+    progress() {},
+    save: async () => {},
+    request: async (action, body) => {
+      assert.equal(action, 'plan-revisions');
+      reqs.push(body);
+      if (body.mode === 'chapter') {
+        return {
+          strategy: `Focus ${body.chapters[0].title}`,
+          directives: [{ chapterId: body.chapters[0].id, priority: 'high', category: 'Hook', directive: `Fix ${body.chapters[0].id}`, rationale: 'arc', approved: true }],
+        };
+      }
+      assert.equal(body.mode, 'reduce');
+      return {
+        strategy: 'Cohesive book-wide tightening.',
+        directives: [{ chapterId: 'all', priority: 'high', category: 'Voice', directive: 'Cut filter words globally.', rationale: 'pace', approved: true }],
+      };
+    },
+  });
+  assert.equal(reqs.filter(r => r.mode === 'chapter').length, 8);
+  assert.equal(reqs.filter(r => r.mode === 'reduce').length, 1);
+  assert.equal(plan.strategy, 'Cohesive book-wide tightening.');
+  assert.equal(plan.directives.length, 9);
+  assert.equal(plan.directives[0].chapterId, 'all');
+  assert.ok(plan.directives.some(d => d.chapterId === 'ch-8'));
+
+  // HTTP boundary: /api/review/plan-revisions sends think:false under auto on qwen4 and allows empty directives in reduce mode
+  const stubPort = await freePort();
+  const appPort = await freePort();
+  const booksDir = await fs.mkdtemp(path.join(os.tmpdir(), 'inkwell-plan-reduce-'));
+  const chatCalls = [];
+  const stub = http.createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'qwen4:latest' }] }));
+    if (req.url === '/api/show') {
+      return res.end(JSON.stringify({
+        capabilities: ['completion', 'thinking'],
+        thinking: { values: [false, 'off', 'low', 'high', 'xhigh'], default: 'high' },
+        model_info: { 'general.architecture': 'qwen4exp', 'qwen4exp.context_length': 1048576 },
+      }));
+    }
+    let raw = '';
+    for await (const c of req) raw += c;
+    const body = JSON.parse(raw);
+    chatCalls.push(body);
+    return res.end(JSON.stringify({
+      message: { role: 'assistant', content: JSON.stringify({ strategy: 'Overall pacing tightened.', directives: [] }) },
+      done_reason: 'stop',
+      eval_count: 25,
+    }));
+  });
+  await new Promise(resolve => stub.listen(stubPort, '127.0.0.1', resolve));
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: path.resolve('.'),
+    env: {
+      ...process.env,
+      PORT: String(appPort),
+      INKWELL_HOST: '127.0.0.1',
+      OLLAMA_HOST: `http://127.0.0.1:${stubPort}`,
+      INKWELL_BOOKS: path.join(booksDir, 'books'),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    child.kill();
+    stub.close();
+    await fs.rm(booksDir, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${appPort}`;
+  await waitFor(`${base}/api/models`, child);
+
+  const res = await fetch(`${base}/api/review/plan-revisions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'qwen4:latest',
+      brief: 'Tighten.',
+      mode: 'reduce',
+      maxDirectives: 3,
+      chapters: [{ id: 'ch-1', number: 1, title: 'Harbor' }],
+      findings: [{ chapterId: 'ch-1', lens: 'plan', severity: 'high', category: 'Hook', issue: 'Slow', suggestion: 'Start later' }],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  const out = await res.json();
+  assert.equal(out.strategy, 'Overall pacing tightened.');
+  assert.deepEqual(out.directives, []);
+  assert.equal(chatCalls[0].think, false);
+  assert.equal(chatCalls[0].format.properties.directives.maxItems, 3);
 });

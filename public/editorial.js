@@ -141,6 +141,100 @@ export function collectIncludedFindings(book, scope = '') {
   return out;
 }
 
+export async function synthesizeRevisionPlan({ book, b, scope = '', request, progress, save }) {
+  const data = book.review;
+  const findings = collectIncludedFindings(book, scope);
+  if (!findings.length) throw new Error('Select at least one specialist finding first.');
+
+  const allChaptersMeta = book.outline.chapters.map((c, i) => ({
+    id: c.id,
+    number: i + 1,
+    title: c.title || 'Untitled',
+  }));
+  const chapterById = new Map(book.outline.chapters.map((c, i) => [c.id, { ch: c, meta: allChaptersMeta[i] }]));
+  const grouped = new Map();
+  for (const f of findings) {
+    if (!grouped.has(f.chapterId)) grouped.set(f.chapterId, []);
+    grouped.get(f.chapterId).push(f);
+  }
+  const groups = [...grouped.entries()].map(([chapterId, list]) => ({
+    chapterId,
+    chapter: chapterById.get(chapterId)?.ch || { id: chapterId, title: list[0]?.chapterTitle || 'Chapter' },
+    chapterMeta: chapterById.get(chapterId)?.meta || { id: chapterId, number: list[0]?.chapterNumber || 1, title: list[0]?.chapterTitle || 'Chapter' },
+    findings: list,
+  }));
+
+  if (groups.length === 1 && findings.length <= 20) {
+    progress('Synthesizing plan', groups[0].chapter, 0, 1);
+    const plan = await request('plan-revisions', {
+      model: b.model,
+      brief: data.brief || '',
+      findings,
+      chapters: [groups[0].chapterMeta],
+      maxDirectives: 6,
+      mode: 'standard',
+    });
+    data.plan = plan;
+    await save(book);
+    return plan;
+  }
+
+  const strategies = [];
+  const mappedDirectives = [];
+  for (let idx = 0; idx < groups.length; idx++) {
+    const group = groups[idx];
+    progress('Synthesizing plan', group.chapter, idx, groups.length);
+    const partPlan = await request('plan-revisions', {
+      model: b.model,
+      brief: data.brief || '',
+      findings: group.findings,
+      chapters: [group.chapterMeta],
+      maxDirectives: 5,
+      mode: 'chapter',
+    });
+    if (partPlan.strategy) strategies.push(group.chapterMeta.title + ': ' + partPlan.strategy);
+    for (const d of partPlan.directives || []) mappedDirectives.push(d);
+    data.plan = {
+      strategy: strategies.slice(0, 3).join(' '),
+      directives: [...mappedDirectives],
+    };
+    await save(book);
+  }
+
+  progress('Combining book strategy', { title: 'All chapters' }, 0, 1);
+  let strategy = strategies.slice(0, 4).join(' ');
+  let globalDirectives = [];
+  try {
+    const mappedAsFindings = mappedDirectives.map(d => ({
+      chapterId: d.chapterId,
+      lens: 'plan',
+      severity: d.priority,
+      category: d.category,
+      issue: d.rationale || d.directive,
+      suggestion: d.directive,
+    }));
+    const reduced = await request('plan-revisions', {
+      model: b.model,
+      brief: data.brief || '',
+      findings: mappedAsFindings,
+      chapters: allChaptersMeta,
+      maxDirectives: 3,
+      mode: 'reduce',
+    });
+    if (reduced.strategy) strategy = reduced.strategy;
+    globalDirectives = (reduced.directives || []).map(d => ({ ...d, chapterId: 'all' }));
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+  }
+
+  data.plan = {
+    strategy,
+    directives: [...globalDirectives, ...mappedDirectives],
+  };
+  await save(book);
+  return data.plan;
+}
+
 export function revisionSize(b, size) {
   const noThink = ['false', 'off'].includes(String(b.thinking));
   return Math.max(32, Math.min(size, Math.floor(b.output * (noThink ? 0.7 : 0.46)),
@@ -282,7 +376,7 @@ export function renderLedger(book, container, onEdit) {
   }
 }
 
-export function renderDeskFindings(book, container, { filter = 'all', onFilter, onToggle, onEdit, busy = false } = {}) {
+export function renderDeskFindings(book, container, { filter = 'all', onFilter, onToggle, onBulkSelect, onEdit, busy = false } = {}) {
   container.replaceChildren();
   const desk = book.review?.desk || {};
   const allFindings = [];
@@ -298,7 +392,11 @@ export function renderDeskFindings(book, container, { filter = 'all', onFilter, 
   if (!Object.keys(desk).length) return;
 
   const counts = { high: 0, medium: 0, low: 0 };
-  for (const f of allFindings) counts[f.severity] = (counts[f.severity] || 0) + 1;
+  let selectedCount = 0;
+  for (const f of allFindings) {
+    counts[f.severity] = (counts[f.severity] || 0) + 1;
+    if (f.included !== false) selectedCount++;
+  }
 
   const bar = element('div', '', 'desk-summary');
   const pills = element('div', '', 'desk-filters');
@@ -316,8 +414,22 @@ export function renderDeskFindings(book, container, { filter = 'all', onFilter, 
     element('span', `${counts.high} high`, 'sev-badge sev-high'),
     element('span', `${counts.medium} medium`, 'sev-badge sev-medium'),
     element('span', `${counts.low} low`, 'sev-badge sev-low'),
+    element('span', `Selected ${selectedCount}/${allFindings.length}`, 'submeta'),
   );
-  bar.append(countsEl, pills);
+  const bulk = element('div', '', 'desk-filters');
+  for (const opt of [
+    { id: 'high', label: 'High only' },
+    { id: 'high-med', label: 'High + Med' },
+    { id: 'all', label: 'Select all' },
+    { id: 'none', label: 'Select none' },
+  ]) {
+    const btn = element('button', opt.label, 'chipbtn');
+    btn.type = 'button';
+    btn.disabled = busy;
+    btn.onclick = () => onBulkSelect?.(opt.id);
+    bulk.append(btn);
+  }
+  bar.append(countsEl, pills, bulk);
   container.append(bar);
 
   for (const ch of book.outline.chapters) {

@@ -1,6 +1,6 @@
 import { editorialMessages, memoryResult, memorySchema, outlineSchema } from './lib/editor.js';
 import {
-  reviewSectionSchema, agentPassSchema, revisionPlanSchema, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema,
+  reviewSectionSchema, agentPassSchema, revisionPlanSchema, revisionPlanSchemaFor, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema,
   agentPassMessages, revisionPlanMessages, verifyRevisionMessages, critiquePassageMessages, chapterBeatsMessages,
   validateAgentPass, validateRevisionPlan, validateVerification, validateCritique, validateChapterBeats,
 } from './lib/agents.js';
@@ -395,11 +395,13 @@ app.post('/api/review/agent-pass', asyncH(async (req, res) => {
 }));
 
 app.post('/api/review/plan-revisions', asyncH(async (req, res) => {
-  const { model, brief, findings, chapters } = req.body || {};
+  const { model, brief, findings, chapters, maxDirectives, mode } = req.body || {};
   if (!localModel(model)) return res.status(400).json({ error: 'Select a local Ollama model to synthesize the revision plan.' });
   const settings = await store.getSettings();
   const limits = budget(settings, 'review', model);
-  const messages = revisionPlanMessages({ brief, findings, chapters });
+  const planMode = ['standard', 'chapter', 'reduce'].includes(mode) ? mode : 'standard';
+  const cap = Math.min(12, Math.max(1, Number(maxDirectives) || (planMode === 'reduce' ? 3 : planMode === 'chapter' ? 5 : 8)));
+  const messages = revisionPlanMessages({ brief, findings, chapters, maxDirectives: cap, mode: planMode });
   const size = estimatedTokens(messages.map(m => m.content).join('\n'));
   if (size + 512 + limits.output > limits.context) {
     return res.status(400).json({ error: 'Too many findings for the review context window. Deselect minor notes or raise review context.' });
@@ -409,13 +411,13 @@ app.post('/api/review/plan-revisions', asyncH(async (req, res) => {
   const answer = await runEditorialCall(settings, 'review', {
     model: limits.model,
     messages,
-    format: revisionPlanSchema,
+    format: revisionPlanSchemaFor(cap),
     signal: controller.signal,
-    options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.25 },
-    preferLowThink: true,
+    options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.2 },
+    preferNoThink: true,
   });
   const validIds = (chapters || []).map(c => c.id).filter(Boolean);
-  res.json(validateRevisionPlan(parseJsonLoose(answer), validIds));
+  res.json(validateRevisionPlan(parseJsonLoose(answer), validIds, { allowEmptyDirectives: planMode === 'reduce' }));
 }));
 
 app.post('/api/review/verify', asyncH(async (req, res) => {

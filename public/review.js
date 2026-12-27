@@ -12,6 +12,7 @@ import {
   revisedText,
   revisionSize,
   runSpecialistDesk,
+  synthesizeRevisionPlan,
 } from './editorial.js';
 import { budget, estimatedTokens } from './budget.js';
 import { localModel } from './manuscript.js';
@@ -232,6 +233,24 @@ export function setupReview({ state, api, flush, edit, toast }) {
         }
         statusLine();
       },
+      onBulkSelect: (mode) => {
+        for (const ch of book.outline.chapters) {
+          if (scope.value && ch.id !== scope.value) continue;
+          const entry = data.desk?.[ch.id];
+          for (const pass of Object.values(entry?.lenses || {})) {
+            for (const part of pass.parts || []) {
+              for (const f of part.findings || []) {
+                f.included = mode === 'all' ? true
+                  : mode === 'none' ? false
+                  : mode === 'high' ? f.severity === 'high'
+                  : f.severity === 'high' || f.severity === 'medium';
+              }
+            }
+          }
+        }
+        results();
+        statusLine();
+      },
       onEdit: async (chId, part) => {
         await save(book);
         edit(chId, part);
@@ -378,17 +397,14 @@ export function setupReview({ state, api, flush, edit, toast }) {
       };
 
       if (mode === 'plan') {
-        const findings = collectIncludedFindings(book, scope.value);
-        if (!findings.length) throw new Error('Select at least one specialist finding first.');
-        status.textContent = 'Managing editor synthesizing revision plan from ' + findings.length + ' findings…';
-        const chaptersMeta = all.map((c, i) => ({ id: c.id, number: i + 1, title: c.title }));
-        data.plan = await helpers.request('plan-revisions', {
-          model: b.model,
-          brief: data.brief || '',
-          findings,
-          chapters: chaptersMeta,
+        await synthesizeRevisionPlan({
+          book,
+          b,
+          scope: scope.value,
+          request: helpers.request,
+          progress: helpers.progress,
+          save,
         });
-        await save(book);
         $('rewritePanel').open = true;
         status.textContent = 'Revision plan ready. Review directives below, then run Stage 4.';
         return;
