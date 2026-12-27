@@ -341,7 +341,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
       }
       status.textContent = 'Review complete. Open a chapter below to edit the notes.';
     } catch (e) {
-      status.textContent = controller.signal.aborted ? 'Stopped. Saved sections are ready to resume.' : e.message;
+      status.textContent = controller.signal.aborted ? 'Stopped. Saved sections are ready to resume.' : status.textContent + ' · ' + e.message;
     } finally {
       operation = null;
       form.disabled = false;

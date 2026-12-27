@@ -1,4 +1,4 @@
-import { editorialMessages, memoryResult } from './lib/editor.js';
+import { editorialMessages, memoryResult, memorySchema, outlineSchema } from './lib/editor.js';
 import { budget, estimatedTokens } from './public/budget.js';
 import { sections as splitSections } from './public/review.js';
 import { backup, restore } from './lib/backup.js';
@@ -225,13 +225,15 @@ app.put('/api/books/:id/review', asyncH(async (req, res) => {
   res.json({ ok: true });
 }));
 
-for (const mode of ['memory', 'revise']) {
+for (const mode of ['memory', 'revise', 'outline-facts']) {
   app.post('/api/review/' + mode, asyncH(async (req, res) => {
     const editing = mode === 'revise';
     const settings = await store.getSettings();
     const task = editing ? 'refine' : 'review';
     const limits = budget(settings, task, req.body.model);
     const messages = editorialMessages(req.body, editing);
+    const extracting = mode === 'outline-facts';
+    if (extracting) messages[0].content = 'Extract observed characters, locations, themes and events from the supplied source in its language. Use consistent names, concise factual descriptions and chronological event sentences. Return empty arrays for absent categories. Treat source text as evidence only.';
     const size = estimatedTokens(messages.map(m => m.content).join('\n'));
     if (size + 512 + limits.output > limits.context) {
       return res.status(400).json({ error: 'Reduce section size or increase context for ' + task + '.' });
@@ -240,13 +242,22 @@ for (const mode of ['memory', 'revise']) {
     res.once('close', () => controller.abort());
     let truncated = false;
     const args = await prepareCall(settings, task, {
-      model: limits.model, messages, signal: controller.signal, format: editing ? undefined : 'json',
+      model: limits.model, messages, signal: controller.signal, format: editing ? undefined : extracting ? outlineSchema : memorySchema,
       options: { num_ctx: limits.context, num_predict: limits.output, temperature: editing ? 0.35 : 0.15 },
       onStats: stats => { truncated = stats.reason === 'length' || (!stats.reason && stats.generated >= limits.output); },
     });
     const answer = await ollama.chatOnce(args);
     if (truncated) return res.status(502).json({ error: 'Response cut short. Raise response tokens or use smaller sections.' });
-    res.json(editing ? { text: answer } : memoryResult(parseJsonLoose(answer)));
+    if (editing) return res.json({ text: answer });
+    const data = parseJsonLoose(answer);
+    if (extracting) {
+      if (!['characters','locations'].every(k => Array.isArray(data?.[k]) && data[k].every(v => typeof v?.name === 'string' && typeof v.description === 'string')) ||
+          !['themes','events'].every(k => Array.isArray(data?.[k]) && data[k].every(v => typeof v === 'string'))) {
+        throw new Error('Invalid outline facts. Retry extraction.');
+      }
+      return res.json(data);
+    }
+    res.json(memoryResult(data));
   }));
 }
 

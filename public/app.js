@@ -1,5 +1,7 @@
+import { mergeOutlineFacts } from './outline-facts.js';
+import { fingerprint } from './editorial.js';
 import { setupProfiles } from './profiles.js';
-import { setupReview } from './review.js';
+import { sections, setupReview } from './review.js';
 import { budget } from './budget.js';
 import { setupImport } from './import.js';
 // Inkwell frontend. Vanilla ES modules — no build step, works offline.
@@ -897,6 +899,7 @@ async function openBook(id) {
   await flushEdits();
   review.stop();
   state.book = await api('/books/' + id);
+  $('factPreview').hidden = true; $('factStatus').textContent = '';
   if (previousId !== id) $('answerInput').value = '';
   $('skipQBtn').disabled = $('askThisBtn').disabled = $('startInterviewBtn').disabled = false;
   $('skipQBtn').textContent = 'Skip';
@@ -2372,10 +2375,59 @@ function runRevise() {
 // ============================================================
 //  BIBLE / CARDS / EXPORT
 // ============================================================
+function wireOutlineFacts() {
+  const run = $('factRun'), preview = $('factPreview'), status = $('factStatus');
+  let pending;
+  $('factSource').onchange = () => { pending = null; preview.hidden = true; status.textContent = ''; };
+  run.onclick = async () => {
+    const book = state.book;
+    const limits = budget(state.settings, 'review', state.model);
+    const size = Math.min(state.settings.chunkTokens || 3000, limits.context - limits.output - 1200);
+    pending = null;
+    preview.hidden = true;
+    run.disabled = $('factSource').disabled = true;
+    try {
+      if (!limits.model || size < 128) throw new Error('Choose a review model and leave room in its context for a chapter section.');
+      const result = structuredClone(book.bible);
+      const before = JSON.stringify(result);
+      const lines = [];
+      for (const ch of book.outline.chapters) {
+        const record = book.review?.memory?.[ch.id];
+        const summary = record?.done === record?.total && record?.source === fingerprint(ch.content) ? record?.facts?.summary : '';
+        const source = $('factSource').value === 'chapters' ? ch.content : summary || ch.summary || '';
+        for (const {start, end} of sections(source, size)) {
+          status.textContent = 'Reading ' + ch.title + '…';
+          const facts = await api('/review/outline-facts', {method:'POST', body:{
+            model:limits.model, context:ch.title, passage:source.slice(start,end)
+          }});
+          if (state.book !== book) return;
+          lines.push(...mergeOutlineFacts(result, facts, ch.title));
+        }
+      }
+      if (JSON.stringify(result) === before || !lines.length) { status.textContent = 'No new details found in this source.'; return; }
+      pending = { book, result, before };
+      preview.querySelector('pre').textContent = lines.join('\n');
+      preview.hidden = false; preview.open = true;
+      status.textContent = 'Review the additions below.';
+    } catch (e) { status.textContent = e.message; }
+    finally { run.disabled = $('factSource').disabled = false; }
+  };
+  $('factApply').onclick = async () => {
+    if (!pending || pending.book !== state.book || JSON.stringify(state.book.bible) !== pending.before) {
+      preview.hidden = true; status.textContent = 'Generate updates for the current story bible.'; return;
+    }
+    const {book,result} = pending;
+    await api('/books/' + book.meta.id + '/bible', {method:'PUT',body:result});
+    book.bible = result; preview.hidden = true; pending = null;
+    status.textContent = 'Story bible updated.'; renderContext();
+  };
+}
+
 function renderBible() {
   const b = state.book.bible;
   renderEntries('charList', b.characters || [], 'character');
   renderEntries('locList', b.locations || [], 'location');
+  $('bi-events').value = (b.timeline || []).map(e => typeof e === 'string' ? e : JSON.stringify(e)).join('\n');
   $('bi-themes').value = (b.themes || []).join(', ');
   $('bi-tone').value = b.tone || '';
   $('bi-style').value = b.styleGuide || '';
@@ -2413,6 +2465,8 @@ function collectBible() {
   return {
     ...state.book.bible,
     characters: grab('charList'), locations: grab('locList'),
+    timeline: $('bi-events').value.split('\n').filter(Boolean).map(line =>
+      state.book.bible.timeline?.find(e => typeof e === 'object' && JSON.stringify(e) === line) || line),
     themes: $('bi-themes').value.split(',').map((s) => s.trim()).filter(Boolean),
     tone: $('bi-tone').value, styleGuide: $('bi-style').value, runningSummary: $('bi-summary').value,
     visualStyle: $('bi-visual').value.trim(),
@@ -2802,6 +2856,7 @@ function wire() {
   };
 
   // export
+  wireOutlineFacts();
   $('exportBtn').onclick = () => go('export');
   $('exportEpubBtn').onclick = doExport;
 }

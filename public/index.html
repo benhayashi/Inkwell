@@ -154,6 +154,13 @@
               </div>
             </div>
 
+            <details class="report"><summary>Generate story bible from context</summary>
+              <label>Source<select id="factSource"><option value="chapters">Chapter text</option><option value="summaries">Chapter summaries</option></select></label>
+              <button class="btn ghost sm" id="factRun">Generate updates</button>
+              <p id="factStatus" role="status"></p>
+              <details id="factPreview" hidden><summary>Preview changes</summary><pre style="white-space:pre-wrap"></pre>
+              <button class="btn primary" id="factApply">Apply to story bible</button></details>
+            </details>
             <div class="syncbar" id="syncBar" hidden></div>
 
             <div class="actbar" id="actBar"></div>
@@ -261,6 +268,7 @@
               <label>The refrain — the line the book keeps coming back to<input id="bi-refrain" placeholder="…and still the light did not come on." /></label>
             </section>
             <section class="bible-section">
+              <label>Timeline events<textarea id="bi-events" rows="4"></textarea></label>
               <label>Themes (comma-separated)<input id="bi-themes" /></label>
               <label>Tone<input id="bi-tone" placeholder="Cold rain on paper. Precise, restrained, faintly cruel." /></label>
               <label>Style guide — the voice to hold<textarea id="bi-style" rows="2"></textarea></label>

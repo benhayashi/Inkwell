@@ -68,3 +68,13 @@ test('Open WebUI reads only assistant text from the selected branch and skips re
   assert.deepEqual(chatDrafts([record]), [{ title: 'Pier', text: 'At the pier.' }]);
   assert.throws(() => chatDrafts({}));
 });
+
+test('outline updates enrich existing entries and repeated extraction preserves the bible', async () => {
+  const { mergeOutlineFacts } = await import('../public/outline-facts.js');
+  const bible = { characters: [{ name: 'Nia', arc: 'Find her brother', description: 'Pilot' }] };
+  const facts = { characters: [{ name: 'nia', description: 'Owns a key' }], locations: [{ name: 'Wharf', description: 'Tidal' }], themes: ['Home'], events: ['Nia returns'] };
+  mergeOutlineFacts(bible, facts, 'Arrival');
+  assert.deepEqual(bible.characters, [{ name: 'Nia', arc: 'Find her brother', description: 'Pilot\nOwns a key' }]);
+  assert.deepEqual(bible.timeline, ['Arrival — Nia returns']);
+  assert.deepEqual(mergeOutlineFacts(bible, facts, 'Arrival'), []);
+});
