@@ -2861,6 +2861,14 @@ function wire() {
       row.scrollIntoView({ block: 'center' });
     }
   };
+  $('refineModelSettings').onclick = () => {
+    openSettings();
+    const row = document.querySelector('#modelProfiles .model-task[data-task="refine"]');
+    if (row) {
+      row.open = true;
+      row.scrollIntoView({ block: 'center' });
+    }
+  };
   $('homeDatabase').onclick = () => {
     openSettings();
     $('databaseHeading').scrollIntoView({ block: 'start' });

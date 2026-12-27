@@ -148,8 +148,10 @@ export function setupReview({ state, api, flush, edit, toast }) {
     const size = revisionSize(r, sectionLimit(b));
     const calls = selected.reduce((sum, ch) => sum + sections(ch.content, size).length, 0);
     const hasApprovedPlan = (state.book.review?.plan?.directives || []).some(d => d.approved !== false && d.directive.trim());
+    const refineThink = r.thinking === 'auto' ? 'auto (low)' : r.thinking;
     $('revisionEstimate').textContent = (r.model || 'Choose a rewrite model') + ' · ' + calls +
-      ' sequential calls after memory · up to ' + size + ' input tokens each. Check the saved preview and apply by chapter.';
+      ' sequential calls after memory · up to ' + size + ' input tokens each · ' +
+      r.output + ' response tokens · thinking: ' + refineThink + '. Check the saved preview and apply by chapter.';
     revise.disabled = !n || !localModel(r.model) || !!operation || (!notes.value.trim() && !hasApprovedPlan);
     updateStepper();
   }

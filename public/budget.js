@@ -9,9 +9,9 @@ export const tasks = {
 export function budget(settings, task, model, maximum) {
   const profile = settings.profiles?.[task] || {};
   const generation = settings.generation || {};
-  const writing = task === 'draft' || task === 'refine';
-  const context = profile.context || (writing ? generation.num_ctx : Math.max(generation.num_ctx || 0, 16384)) || 8192;
-  const output = profile.output || (writing ? generation.num_predict || 700 : Math.max(generation.num_predict || 0, 4096));
+  const isDraft = task === 'draft';
+  const context = profile.context || (isDraft ? generation.num_ctx : Math.max(generation.num_ctx || 0, 16384)) || 8192;
+  const output = profile.output || (isDraft ? generation.num_predict || 700 : Math.max(generation.num_predict || 0, 4096));
   const thinking = profile.thinking || 'auto';
   const reserve = ['false', 'off'].includes(thinking) ? 0 : Math.floor(output / 3);
   const room = Math.max(0, context - output - 512);

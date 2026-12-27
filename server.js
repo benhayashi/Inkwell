@@ -139,7 +139,7 @@ async function P(req, requested) {
   async function call(method, args) {
     const prepared = await prepareCall(settings, task, {
       ...args,
-      preferLowThink: args.preferLowThink ?? (req.path === '/api/write/critique'),
+      preferLowThink: args.preferLowThink ?? (req.path === '/api/write/critique' || (req.path === '/api/write' && task === 'refine')),
     });
     delete prepared._disableThink;
     return ollama[method](prepared);
@@ -176,16 +176,22 @@ async function runEditorialCall(settings, task, { model, messages, format, optio
   const canRetryNoThink = limits.thinking === 'auto'
     && callArgs.think !== false
     && callArgs.think !== 'off'
-    && _disableThink !== undefined
-    && (stats?.hasThinking || (err && /returned no final answer/i.test(err.message)));
+    && (_disableThink !== undefined || stats?.hasThinking);
 
   if ((err || isTruncated()) && canRetryNoThink) {
+    const prevStats = stats;
+    const prevErr = err;
     stats = null;
     err = null;
     try {
-      answer = await ollama.chatOnce({ ...callArgs, think: _disableThink });
+      answer = await ollama.chatOnce({ ...callArgs, think: _disableThink !== undefined ? _disableThink : false });
     } catch (retryErr) {
-      err = retryErr;
+      if (/400/.test(retryErr.message)) {
+        stats = prevStats;
+        err = prevErr;
+      } else {
+        err = retryErr;
+      }
     }
   }
 
@@ -316,6 +322,7 @@ for (const mode of ['memory', 'revise', 'outline-facts']) {
       format: editing ? undefined : extracting ? outlineSchema : memorySchema,
       options: { num_ctx: limits.context, num_predict: limits.output, temperature: editing ? 0.35 : 0.15 },
       preferNoThink: !editing,
+      preferLowThink: editing,
     });
     if (editing) return res.json({ text: answer });
     const data = parseJsonLoose(answer);

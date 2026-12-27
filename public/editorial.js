@@ -142,7 +142,8 @@ export function collectIncludedFindings(book, scope = '') {
 }
 
 export function revisionSize(b, size) {
-  return Math.max(32, Math.min(size, Math.floor(b.output * (b.thinking === 'false' ? 0.7 : 0.46)),
+  const noThink = ['false', 'off'].includes(String(b.thinking));
+  return Math.max(32, Math.min(size, Math.floor(b.output * (noThink ? 0.7 : 0.46)),
     Math.floor((b.context - b.output - 1024) * 0.45)));
 }
 

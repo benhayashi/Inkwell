@@ -280,6 +280,9 @@ test('workflow task routing and HTTP boundary endpoints for agentic review and w
 
 test('review budget defaults to 4096, respects higher num_predict, and auto-think suppresses thinking on memory', async (t) => {
   assert.equal(budget({}, 'review', 'qwen4:latest').output, 4096);
+  assert.equal(budget({}, 'refine', 'qwen4:latest').output, 4096);
+  assert.equal(budget({}, 'refine', 'qwen4:latest').context, 16384);
+  assert.equal(budget({}, 'draft', 'qwen4:latest').output, 700);
   assert.equal(budget({ generation: { num_predict: 8192 } }, 'review', 'qwen4:latest').output, 8192);
   assert.equal(budget({ profiles: { review: { context: 30000, output: 2000, model: 'qwen4:latest', thinking: 'auto' } } }, 'review', 'qwen4:latest').output, 2000);
 
@@ -312,6 +315,14 @@ test('review budget defaults to 4096, respects higher num_predict, and auto-thin
         message: { role: 'assistant', content: '', thinking: 'long internal reasoning...' },
         done_reason: 'length',
         eval_count: 2000,
+      }));
+    }
+    const isRevise = body.messages?.[0]?.content?.includes('line editor');
+    if (isRevise) {
+      return res.end(JSON.stringify({
+        message: { role: 'assistant', content: 'Mara stepped onto the rain-slicked pier.' },
+        done_reason: 'stop',
+        eval_count: 14,
       }));
     }
     const mem = { summary: 'Mara arrives.', characters: 'Mara', ages: '', locations: 'Harbor', details: 'Map', plot: 'Arrival', style: 'Third past' };
@@ -352,6 +363,25 @@ test('review budget defaults to 4096, respects higher num_predict, and auto-thin
   assert.equal(memOk.status, 200);
   assert.equal((await memOk.json()).summary, 'Mara arrives.');
   assert.equal(chatCalls.at(-1).think, false);
+
+  // Under auto mode, /api/review/revise caps thinking to 'low' first, then retries once with think:false if truncated
+  const beforeRevise = chatCalls.length;
+  const revOk = await fetch(`${base}/api/review/revise`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'qwen4:latest',
+      context: 'Chapter 1',
+      notes: 'Make the pier rain-slicked.',
+      passage: 'Mara stepped onto the pier.',
+    }),
+  });
+  assert.equal(revOk.status, 200);
+  assert.equal((await revOk.json()).text, 'Mara stepped onto the rain-slicked pier.');
+  const revCalls = chatCalls.slice(beforeRevise);
+  assert.equal(revCalls.length, 2);
+  assert.equal(revCalls[0].think, 'low');
+  assert.equal(revCalls[1].think, false);
 
   // If the user explicitly set thinking: 'high' with low output tokens, surface a clear 502 diagnostic
   const saveRes = await fetch(`${base}/api/settings`, {
