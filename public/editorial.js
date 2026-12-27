@@ -1,4 +1,12 @@
 import { estimatedTokens } from './budget.js';
+import { diffStats, wordDiff } from './diff.js';
+
+export const LENSES = [
+  { id: 'continuity', label: 'Continuity & Canon', short: 'Continuity' },
+  { id: 'pacing', label: 'Pacing & Structure', short: 'Pacing' },
+  { id: 'voice', label: 'Character & Voice', short: 'Voice' },
+  { id: 'line', label: 'Line & Craft', short: 'Line Craft' },
+];
 
 export function fingerprint(text = '') {
   let value = 2166136261;
@@ -58,6 +66,81 @@ export async function buildMemory({ book, b, chunks, request, progress, save }) 
   }
 }
 
+export async function runSpecialistDesk({ book, b, lenses, scope, chunks, contextFor, request, progress, save, basis }) {
+  const desk = book.review.desk ||= {};
+  const data = book.review;
+  const memoryKey = fingerprint(JSON.stringify(data.memory || {}));
+  const selected = LENSES.map(l => l.id).filter(id => lenses.includes(id));
+  if (!selected.length) return;
+
+  for (const [index, ch] of book.outline.chapters.entries()) {
+    if (scope && scope !== ch.id) continue;
+    const parts = chunks(ch);
+    if (!parts.length) continue;
+    const source = fingerprint(ch.content);
+    const chapterDesk = desk[ch.id] && desk[ch.id].source === source
+      ? desk[ch.id]
+      : (desk[ch.id] = { source, basis, model: b.model, brief: data.brief || '', lenses: {} });
+    chapterDesk.basis = basis;
+    chapterDesk.model = b.model;
+    chapterDesk.brief = data.brief || '';
+
+    for (const lens of selected) {
+      const sig = fingerprint(JSON.stringify([memoryKey, b, data.brief || '', source, basis, lens, parts]));
+      let pass = chapterDesk.lenses[lens];
+      if (!pass || pass.signature !== sig) {
+        pass = chapterDesk.lenses[lens] = { signature: sig, parts: [], total: parts.length };
+      }
+      const label = LENSES.find(l => l.id === lens)?.short || lens;
+      for (let i = pass.parts.length; i < parts.length; i++) {
+        const { start, end } = parts[i];
+        progress(label + ' pass ·', ch, i, parts.length);
+        const context = contextFor(index, pass.parts);
+        const report = await request('agent-pass', {
+          model: b.model,
+          lens,
+          context,
+          passage: ch.content.slice(start, end),
+        });
+        const findings = (report.findings || []).map((f, fi) => ({
+          ...f,
+          id: `${ch.id}-${lens}-${i}-${fi}`,
+          included: true,
+        }));
+        pass.parts.push({ start, end, summary: report.summary, findings });
+        await save(book);
+      }
+    }
+  }
+}
+
+export function collectIncludedFindings(book, scope = '') {
+  const out = [];
+  const desk = book.review?.desk || {};
+  for (const [index, ch] of book.outline.chapters.entries()) {
+    if (scope && ch.id !== scope) continue;
+    const entry = desk[ch.id];
+    if (!entry?.lenses) continue;
+    for (const [lensId, pass] of Object.entries(entry.lenses)) {
+      for (const part of pass.parts || []) {
+        for (const f of part.findings || []) {
+          if (f.included === false) continue;
+          out.push({
+            ...f,
+            lens: f.lens || lensId,
+            chapterId: ch.id,
+            chapterNumber: index + 1,
+            chapterTitle: ch.title || 'Untitled',
+            start: part.start,
+            end: part.end,
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export function revisionSize(b, size) {
   return Math.max(32, Math.min(size, Math.floor(b.output * (b.thinking === 'false' ? 0.7 : 0.46)),
     Math.floor((b.context - b.output - 1024) * 0.45)));
@@ -76,19 +159,34 @@ export function revisedText(original, parts) {
   return out + original.slice(offset);
 }
 
-export async function prepareRevisions({ book, b, size, scope, split, request, progress, save, basis }) {
+function effectiveNotesForChapter(data, chId) {
+  const base = (data.revisionBrief || '').trim();
+  const directives = (data.plan?.directives || [])
+    .filter(d => d.approved !== false && (d.chapterId === chId || d.chapterId === 'all'))
+    .map(d => `- [${d.category || 'Edit'}] ${d.directive}`);
+  if (!directives.length) return base;
+  const planBlock = 'Chapter directives:\n' + directives.join('\n');
+  const combined = base ? base + '\n\n' + planBlock : planBlock;
+  return combined.slice(0, 2000);
+}
+
+export async function prepareRevisions({ book, b, size, scope, split, request, progress, save, basis, verify = false, verifyBudget }) {
   const data = book.review;
-  const notes = data.revisionBrief.trim();
-  if (!notes) throw new Error('Enter the changes you want first.');
-  const key = fingerprint(JSON.stringify([b, size, notes, scope, basis, data.memory]));
+  const notes = (data.revisionBrief || '').trim();
+  const hasApprovedPlan = (data.plan?.directives || []).some(d => d.approved !== false);
+  if (!notes && !hasApprovedPlan) throw new Error('Enter the changes you want or approve directives in Stage 3 first.');
+  const planKey = hasApprovedPlan ? data.plan.directives.filter(d => d.approved !== false) : [];
+  const key = fingerprint(JSON.stringify([b, size, notes, planKey, scope, basis, data.memory, !!verify]));
   if (data.batch?.key !== key) {
     if (data.batch && !confirm('Replace the previous revision preview and its undo history? Applied prose stays in the manuscript.')) return false;
-    data.batch = { key, notes, model: b.model, chapters: {} };
+    data.batch = { key, notes: notes || 'Approved Stage 3 editorial directives', model: b.model, chapters: {} };
   }
   const batch = data.batch;
   let previous = '';
   for (const [index, ch] of book.outline.chapters.entries()) {
     if (scope && ch.id !== scope) continue;
+    const chapterNotes = effectiveNotesForChapter(data, ch.id);
+    if (!chapterNotes) continue;
     const parts = split(ch.content, revisionSize(b, size));
     if (!parts.length) continue;
     const entry = batch.chapters[ch.id] ||= { original: ch.content, parts: [], total: parts.length };
@@ -97,7 +195,7 @@ export async function prepareRevisions({ book, b, size, scope, split, request, p
       const { start, end } = parts[i];
       if (!entry.parts[i]) {
         const passage = ch.content.slice(start, end);
-        const room = b.context - b.output - estimatedTokens(notes + passage) - 1024;
+        const room = b.context - b.output - estimatedTokens(chapterNotes + passage) - 1024;
         if (room < 256) throw new Error('Shorten your changes or increase the rewrite context.');
         const context = [
           'Chapter ' + (index + 1) + ' · ' + clip(ch.title, 60),
@@ -107,8 +205,39 @@ export async function prepareRevisions({ book, b, size, scope, split, request, p
           'Next passage: ' + clip(ch.content.slice(end, end + 1200), room * 0.1),
         ].join('\n');
         progress('Revising', ch, i, parts.length);
-        const { text } = await request('revise', { model: b.model, passage, context, notes });
-        entry.parts.push({ start, end, text });
+        let { text } = await request('revise', { model: b.model, passage, context, notes: chapterNotes });
+        let verification;
+        if (verify) {
+          progress('Verifying', ch, i, parts.length);
+          const check = await request('verify', {
+            model: (verifyBudget || b).model,
+            notes: chapterNotes,
+            original: passage,
+            revised: text,
+            context: clip(context, 1200),
+          });
+          if (!check.passed && check.repairNote) {
+            progress('Refining', ch, i, parts.length);
+            const repairContext = context +
+              '\nPREVIOUS REVISION ATTEMPT\n' + clip(text, 1000) +
+              '\nVERIFIER FEEDBACK (fix this without inventing facts)\n' + check.repairNote;
+            const repaired = await request('revise', {
+              model: b.model,
+              passage,
+              context: repairContext,
+              notes: chapterNotes,
+            });
+            text = repaired.text;
+            verification = { status: 'repaired', note: check.repairNote, issues: check.issues || [] };
+          } else {
+            verification = {
+              status: check.passed ? 'passed' : 'attention',
+              note: check.repairNote || '',
+              issues: check.issues || [],
+            };
+          }
+        }
+        entry.parts.push({ start, end, text, ...(verification ? { verification } : {}) });
         await save(book);
       }
       previous = entry.parts[i].skip ? ch.content.slice(start, end) : entry.parts[i].text;
@@ -152,6 +281,174 @@ export function renderLedger(book, container, onEdit) {
   }
 }
 
+export function renderDeskFindings(book, container, { filter = 'all', onFilter, onToggle, onEdit, busy = false } = {}) {
+  container.replaceChildren();
+  const desk = book.review?.desk || {};
+  const allFindings = [];
+  for (const ch of book.outline.chapters) {
+    const entry = desk[ch.id];
+    if (!entry?.lenses) continue;
+    for (const [lensId, pass] of Object.entries(entry.lenses)) {
+      for (const part of pass.parts || []) {
+        for (const f of part.findings || []) allFindings.push({ ...f, lens: f.lens || lensId });
+      }
+    }
+  }
+  if (!Object.keys(desk).length) return;
+
+  const counts = { high: 0, medium: 0, low: 0 };
+  for (const f of allFindings) counts[f.severity] = (counts[f.severity] || 0) + 1;
+
+  const bar = element('div', '', 'desk-summary');
+  const pills = element('div', '', 'desk-filters');
+  for (const opt of [{ id: 'all', label: `All (${allFindings.length})` }, ...LENSES.map(l => ({
+    id: l.id,
+    label: `${l.short} (${allFindings.filter(f => f.lens === l.id).length})`,
+  }))]) {
+    const btn = element('button', opt.label, 'chipbtn' + (filter === opt.id ? ' on' : ''));
+    btn.type = 'button';
+    btn.onclick = () => onFilter?.(opt.id);
+    pills.append(btn);
+  }
+  const countsEl = element('div', '', 'desk-counts');
+  countsEl.append(
+    element('span', `${counts.high} high`, 'sev-badge sev-high'),
+    element('span', `${counts.medium} medium`, 'sev-badge sev-medium'),
+    element('span', `${counts.low} low`, 'sev-badge sev-low'),
+  );
+  bar.append(countsEl, pills);
+  container.append(bar);
+
+  for (const ch of book.outline.chapters) {
+    const entry = desk[ch.id];
+    if (!entry?.lenses) continue;
+    const stale = entry.source !== fingerprint(ch.content);
+    const items = [];
+    for (const [lensId, pass] of Object.entries(entry.lenses)) {
+      if (filter !== 'all' && lensId !== filter) continue;
+      for (const part of pass.parts || []) {
+        for (const f of part.findings || []) {
+          items.push({ ...f, lens: f.lens || lensId, start: part.start, end: part.end });
+        }
+      }
+    }
+    if (!items.length && filter !== 'all') continue;
+    const row = element('details', '', 'report');
+    row.open = items.some(f => f.severity === 'high');
+    row.append(element('summary', `${ch.title} · ${items.length} finding${items.length === 1 ? '' : 's'}${stale ? ' · stale (draft edited)' : ''}`));
+    if (!items.length) {
+      row.append(element('p', 'No issues flagged in the selected lenses.', 'submeta'));
+    }
+    for (const f of items) {
+      const card = element('article', '', 'finding-card');
+      const head = element('div', '', 'finding-head');
+      head.append(
+        element('span', f.severity, `sev-badge sev-${f.severity}`),
+        element('span', LENSES.find(l => l.id === f.lens)?.short || f.lens, 'lens-tag'),
+        element('strong', f.category || 'Note', 'finding-cat'),
+      );
+      const toggleLabel = element('label', '', 'finding-include');
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = f.included !== false;
+      chk.disabled = busy;
+      chk.onchange = () => onToggle?.(ch.id, f.id, chk.checked);
+      toggleLabel.append(chk, document.createTextNode(' Include in plan'));
+      head.append(toggleLabel);
+      card.append(head);
+
+      if (f.quote) card.append(element('blockquote', `“${f.quote}”`, 'finding-quote'));
+      card.append(
+        element('p', f.issue, 'finding-issue'),
+        element('p', 'Edit · ' + f.suggestion, 'finding-suggestion'),
+      );
+
+      const openBtn = element('button', 'Open in Write', 'btn ghost sm');
+      openBtn.type = 'button';
+      openBtn.disabled = stale || busy;
+      openBtn.onclick = () => onEdit?.(ch.id, {
+        start: f.start,
+        end: f.end,
+        quote: f.quote,
+        notes: `[${f.category}] ${f.suggestion}`,
+      });
+      card.append(openBtn);
+      row.append(card);
+    }
+    container.append(row);
+  }
+}
+
+export function renderRevisionPlan(book, container, { onChange, onSendToRevise, busy = false } = {}) {
+  container.replaceChildren();
+  const plan = book.review?.plan;
+  if (!plan?.directives?.length) return;
+
+  const wrap = element('div', '', 'plan-card');
+  if (plan.strategy) {
+    wrap.append(element('p', plan.strategy, 'plan-strategy'));
+  }
+
+  const chapterMap = new Map(book.outline.chapters.map((c, i) => [c.id, `${i + 1}. ${c.title}`]));
+  for (const [idx, item] of plan.directives.entries()) {
+    const row = element('div', '', 'plan-directive');
+    const head = element('div', '', 'plan-dir-head');
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = item.approved !== false;
+    chk.disabled = busy;
+    chk.onchange = () => {
+      item.approved = chk.checked;
+      onChange?.();
+    };
+    const chLabel = item.chapterId === 'all' ? 'All chapters' : (chapterMap.get(item.chapterId) || 'Chapter');
+    head.append(
+      chk,
+      element('span', item.priority, `sev-badge sev-${item.priority}`),
+      element('span', chLabel, 'lens-tag'),
+      element('strong', item.category || 'Revision'),
+    );
+    const rm = element('button', '✕', 'iconbtn sm');
+    rm.type = 'button';
+    rm.title = 'Remove directive';
+    rm.disabled = busy;
+    rm.onclick = () => {
+      plan.directives.splice(idx, 1);
+      onChange?.();
+      renderRevisionPlan(book, container, { onChange, onSendToRevise, busy });
+    };
+    head.append(rm);
+    const input = document.createElement('textarea');
+    input.rows = 2;
+    input.value = item.directive;
+    input.disabled = busy;
+    input.oninput = () => {
+      item.directive = input.value;
+      onChange?.();
+    };
+    row.append(head, input);
+    if (item.rationale) row.append(element('p', item.rationale, 'submeta'));
+    wrap.append(row);
+  }
+
+  const actions = element('div', '', 'backup-buttons');
+  const addBtn = element('button', '＋ Add directive', 'btn ghost sm');
+  addBtn.type = 'button';
+  addBtn.disabled = busy;
+  addBtn.onclick = () => {
+    plan.directives.push({ chapterId: 'all', priority: 'medium', category: 'Custom', directive: '', rationale: '', approved: true });
+    onChange?.();
+    renderRevisionPlan(book, container, { onChange, onSendToRevise, busy });
+  };
+  const sendBtn = element('button', 'Use approved directives in Stage 4 ↓', 'btn gold-ghost sm');
+  sendBtn.type = 'button';
+  sendBtn.disabled = busy || !plan.directives.some(d => d.approved !== false && d.directive.trim());
+  sendBtn.onclick = () => onSendToRevise?.();
+  actions.append(addBtn, sendBtn);
+  wrap.append(actions);
+  container.append(wrap);
+}
+
 export function renderBatch(book, container, apply, applyAll) {
   container.replaceChildren();
   const batch = book.review.batch;
@@ -178,23 +475,61 @@ export function renderBatch(book, container, apply, applyAll) {
     entry.parts.forEach((part, i) => {
       const box = element('article');
       const original = entry.original.slice(part.start, part.end);
-      box.append(element('b', 'Section ' + (i + 1) + ' · Original'), element('p', original, 'original'));
+      const stats = diffStats(original, part.text);
+      const metaBar = element('div', '', 'rev-part-head');
+      metaBar.append(element('b', 'Section ' + (i + 1)));
+      metaBar.append(element('span', `+${stats.added} / -${stats.removed} words`, 'diff-delta'));
+      if (part.verification) {
+        const v = part.verification;
+        const badgeText = v.status === 'passed' ? '✓ Verified'
+          : v.status === 'repaired' ? '↻ Self-repaired'
+          : '⚠ Check';
+        const vBadge = element('span', badgeText, `verify-badge verify-${v.status}`);
+        if (v.note) vBadge.title = v.note;
+        metaBar.append(vBadge);
+      }
+
+      const modeToggle = element('button', 'Edit text', 'btn ghost sm');
+      modeToggle.type = 'button';
+
+      const diffView = element('div', '', 'diff-preview');
+      diffView.innerHTML = wordDiff(original, part.text);
+
+      const editWrap = element('div', '', 'rev-edit-wrap');
+      editWrap.hidden = true;
+      editWrap.append(element('p', original, 'original'));
       const label = element('label', 'Proposed text');
       const area = element('textarea');
       area.value = part.text;
       area.readOnly = applied || stale || !!part.skip;
-      area.oninput = () => { part.text = area.value; };
+      area.oninput = () => {
+        part.text = area.value;
+        diffView.innerHTML = wordDiff(original, part.text);
+      };
       label.append(area);
+      editWrap.append(label);
+
+      modeToggle.onclick = () => {
+        const editing = editWrap.hidden;
+        editWrap.hidden = !editing;
+        diffView.hidden = editing;
+        modeToggle.textContent = editing ? 'Show diff' : 'Edit text';
+      };
+
       const skip = element('button', '', 'btn ghost sm');
       skip.disabled = stale || applied;
       const update = () => {
         skip.textContent = part.skip ? 'Use proposed text' : 'Keep original instead';
         area.disabled = !!part.skip;
         area.readOnly = applied || stale || !!part.skip;
+        diffView.classList.toggle('skipped', !!part.skip);
       };
       skip.onclick = () => { part.skip = !part.skip; update(); };
       update();
-      box.append(label, skip);
+
+      const partActions = element('div', '', 'backup-buttons');
+      partActions.append(modeToggle, skip);
+      box.append(metaBar, diffView, editWrap, partActions);
       row.append(box);
     });
     const button = element('button', applied ? 'Undo chapter revision' : 'Apply chapter', 'btn primary');

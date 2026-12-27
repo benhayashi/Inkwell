@@ -1,5 +1,18 @@
-import { buildMemory, ledgerContext, clip, fingerprint, revisionSize, prepareRevisions,
-  revisedText, renderBatch, renderLedger } from './editorial.js';
+import {
+  buildMemory,
+  collectIncludedFindings,
+  fingerprint,
+  ledgerContext,
+  clip,
+  prepareRevisions,
+  renderBatch,
+  renderDeskFindings,
+  renderLedger,
+  renderRevisionPlan,
+  revisedText,
+  revisionSize,
+  runSpecialistDesk,
+} from './editorial.js';
 import { budget, estimatedTokens } from './budget.js';
 import { localModel } from './manuscript.js';
 
@@ -39,7 +52,7 @@ export function storyContext(book, reports, position, tokens) {
   const max = Math.max(12, Math.floor(limit * 0.3 / all.length));
   const outline = all.map((ch, i) => (i + 1) + ' ' + ch.title + ' ' + (ch.summary || ''));
   // Retain a small chronological index as well as the detailed previous scene.
-  const events = reports.map(r => r.recap);
+  const events = reports.map(r => r.recap || r.summary || '').filter(Boolean);
   const allowance = Math.max(8, Math.floor(limit * 0.15 / Math.max(events.length, 1)));
   const index = events.map(line => line.slice(0, allowance)).join(' · ').slice(0, limit * 0.2);
   const memory = JSON.stringify(book.bible || {});
@@ -57,7 +70,10 @@ export function storyContext(book, reports, position, tokens) {
 
 export function setupReview({ state, api, flush, edit, toast }) {
   let operation;
+  let deskFilter = 'all';
   const list = $('reviewList');
+  const desk = $('deskList');
+  const planList = $('revisionPlanList');
   const status = $('reviewStatus');
   const start = $('reviewRun');
   const stop = $('reviewStop');
@@ -70,8 +86,13 @@ export function setupReview({ state, api, flush, edit, toast }) {
   const memory = $('memoryList');
   const revise = $('revisionRun');
   const summarize = $('memoryRun');
+  const synthesize = $('planRevisionsRun');
   const refine = () => budget(state.settings, 'refine', state.model);
   function limits() { return budget(state.settings, 'review', state.model); }
+
+  function selectedLenses() {
+    return [...document.querySelectorAll('#reviewLenses input:checked')].map(el => el.value);
+  }
 
   function chunks(ch) {
     const b = limits();
@@ -83,23 +104,53 @@ export function setupReview({ state, api, flush, edit, toast }) {
     return Math.max(128, Math.min(Number(count.value) || 3000, 131072, available));
   }
 
+  function updateStepper() {
+    const book = state.book;
+    if (!book) return;
+    const data = book.review || {};
+    const hasMemory = Object.keys(data.memory || {}).length > 0;
+    const hasDesk = Object.keys(data.desk || {}).length > 0 || Object.keys(data.chapters || {}).length > 0;
+    const hasPlan = (data.plan?.directives || []).length > 0;
+    const hasBatch = Object.keys(data.batch?.chapters || {}).length > 0;
+    const done = [hasMemory, hasDesk, hasPlan, hasBatch];
+    const firstOpen = done.findIndex(x => !x);
+    done.forEach((isDone, idx) => {
+      const el = $('stage' + (idx + 1));
+      if (!el) return;
+      el.classList.toggle('done', isDone);
+      el.classList.toggle('active', !isDone && idx === firstOpen);
+    });
+  }
+
   function statusLine() {
     const b = limits();
     const all = state.book.outline.chapters;
     const selected = all.filter(ch => !scope.value || ch.id === scope.value);
     const n = selected.reduce((sum, ch) => sum + chunks(ch).length, 0);
+    const lenses = selectedLenses();
     $('reviewEstimate').textContent = (b.model || 'Choose an Ollama model') + ' · ' +
       n + (n === 1 ? ' section' : ' sections') + ' · up to ' +
       sectionLimit(b) +
       ' input tokens per section · ' + b.output + ' response tokens';
-    start.disabled = !n || !localModel(b.model) || !!operation;
+    start.disabled = !n || !localModel(b.model) || !!operation || !lenses.length;
     summarize.disabled = !localModel(b.model) || !all.some(ch => ch.content.trim()) || !!operation;
+
+    const included = collectIncludedFindings(state.book, scope.value);
+    if (synthesize) {
+      synthesize.disabled = !localModel(b.model) || !included.length || !!operation;
+      synthesize.textContent = included.length
+        ? `Synthesize revision plan (${included.length} finding${included.length === 1 ? '' : 's'})`
+        : 'Synthesize revision plan';
+    }
+
     const r = refine();
     const size = revisionSize(r, sectionLimit(b));
     const calls = selected.reduce((sum, ch) => sum + sections(ch.content, size).length, 0);
+    const hasApprovedPlan = (state.book.review?.plan?.directives || []).some(d => d.approved !== false && d.directive.trim());
     $('revisionEstimate').textContent = (r.model || 'Choose a rewrite model') + ' · ' + calls +
       ' sequential calls after memory · up to ' + size + ' input tokens each. Check the saved preview and apply by chapter.';
-    revise.disabled = start.disabled || !localModel(r.model) || !notes.value.trim();
+    revise.disabled = !n || !localModel(r.model) || !!operation || (!notes.value.trim() && !hasApprovedPlan);
+    updateStepper();
   }
 
   function render() {
@@ -110,7 +161,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
     list.replaceChildren();
     brief.value = data.brief || '';
     notes.value = data.revisionBrief || '';
-    $('rewritePanel').open = !!notes.value;
+    $('rewritePanel').open = !!notes.value || !!(data.plan?.directives?.length) || !!(data.batch?.chapters && Object.keys(data.batch.chapters).length);
     count.value = data.size || state.settings.chunkTokens || 3000;
     scope.replaceChildren(new Option('Entire manuscript', ''));
     all.forEach((ch, i) => scope.add(new Option((i + 1) + '. ' + ch.title, ch.id)));
@@ -142,7 +193,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
     const content = undo ? entry.original : revisedText(entry.original, entry.parts);
     if (!approved && !confirm((undo ? 'Restore the original text of ' : 'Replace the draft of ') + ch.title + '?')) return;
     operation = new AbortController();
-    form.disabled = batch.inert = list.inert = true;
+    form.disabled = batch.inert = list.inert = desk.inert = planList.inert = true;
     try {
       await save(book);
       await api('/books/' + book.meta.id + '/chapters/' + ch.id, { method: 'PUT', body: { content, expected } });
@@ -153,7 +204,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
       status.textContent = 'Chapter saved. Memory will refresh on your next pass.';
     } finally {
       operation = null;
-      form.disabled = batch.inert = list.inert = false;
+      form.disabled = batch.inert = list.inert = desk.inert = planList.inert = false;
       if (state.book === book) { results(); statusLine(); }
     }
   }
@@ -164,7 +215,36 @@ export function setupReview({ state, api, flush, edit, toast }) {
     renderLedger(book, memory, () => {
       status.textContent = 'Memory edited. Save review to keep it. The next pass rebuilds later chapters.';
     });
+    renderDeskFindings(book, desk, {
+      filter: deskFilter,
+      busy: !!operation,
+      onFilter: (next) => { deskFilter = next; results(); },
+      onToggle: (chId, findingId, checked) => {
+        const entry = data.desk?.[chId];
+        for (const pass of Object.values(entry?.lenses || {})) {
+          for (const part of pass.parts || []) {
+            const found = (part.findings || []).find(f => f.id === findingId);
+            if (found) found.included = checked;
+          }
+        }
+        statusLine();
+      },
+      onEdit: async (chId, part) => {
+        await save(book);
+        edit(chId, part);
+      },
+    });
+    renderRevisionPlan(book, planList, {
+      busy: !!operation,
+      onChange: () => { statusLine(); },
+      onSendToRevise: () => {
+        $('rewritePanel').open = true;
+        $('rewritePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        statusLine();
+      },
+    });
     renderBatch(book, batch, applyChapter, applyAll);
+
     const current = basis(book);
     const expanded = new Set([...list.querySelectorAll('details[open]')].map(node => node.dataset.chapter));
     list.replaceChildren();
@@ -195,9 +275,9 @@ export function setupReview({ state, api, flush, edit, toast }) {
         flow.textContent = 'Flow · ' + part.flow;
         continuity.textContent = 'Continuity · ' + (part.continuity || 'No issue reported');
         suggestion.textContent = 'Proposed edit · ' + part.edit;
-        const notes = section.querySelector('textarea');
-        notes.value = part.notes;
-        notes.oninput = () => { part.notes = notes.value; };
+        const notesEl = section.querySelector('textarea');
+        notesEl.value = part.notes;
+        notesEl.oninput = () => { part.notes = notesEl.value; };
         const open = section.querySelector('button');
         open.disabled = stale || !!operation;
         open.onclick = async () => {
@@ -226,6 +306,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
       }
       list.append(row);
     }
+    updateStepper();
   }
 
   const saves = new WeakMap();
@@ -248,12 +329,15 @@ export function setupReview({ state, api, flush, edit, toast }) {
   brief.oninput = notes.oninput = update;
   brief.onchange = results;
   count.oninput = update;
-  scope.onchange = () => { state.book.review.scope = scope.value; statusLine(); };
+  scope.onchange = () => { state.book.review.scope = scope.value; statusLine(); results(); };
+  $('reviewLenses')?.addEventListener('change', statusLine);
   $('saveReview').onclick = async () => { await save(); toast('Review saved.', 'ok'); };
   stop.onclick = () => operation?.abort();
   start.onclick = () => run('review');
   summarize.onclick = () => run('memory');
+  if (synthesize) synthesize.onclick = () => run('plan');
   revise.onclick = () => run('revise');
+
   async function run(mode) {
     if (operation) return;
     const book = state.book;
@@ -269,7 +353,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
     operation = controller;
     form.disabled = true;
     stop.hidden = false;
-    memory.inert = list.inert = batch.inert = true;
+    memory.inert = list.inert = batch.inert = desk.inert = planList.inert = true;
     $('saveReview').disabled = true;
     $('settingsBtn').disabled = $('modelSelect').disabled = true;
     const previous = [];
@@ -289,6 +373,24 @@ export function setupReview({ state, api, flush, edit, toast }) {
           return result;
         },
       };
+
+      if (mode === 'plan') {
+        const findings = collectIncludedFindings(book, scope.value);
+        if (!findings.length) throw new Error('Select at least one specialist finding first.');
+        status.textContent = 'Managing editor synthesizing revision plan from ' + findings.length + ' findings…';
+        const chaptersMeta = all.map((c, i) => ({ id: c.id, number: i + 1, title: c.title }));
+        data.plan = await helpers.request('plan-revisions', {
+          model: b.model,
+          brief: data.brief || '',
+          findings,
+          chapters: chaptersMeta,
+        });
+        await save(book);
+        $('rewritePanel').open = true;
+        status.textContent = 'Revision plan ready. Review directives below, then run Stage 4.';
+        return;
+      }
+
       await buildMemory(helpers);
       controller.signal.throwIfAborted();
       const memoryKey = fingerprint(JSON.stringify(data.memory));
@@ -297,60 +399,87 @@ export function setupReview({ state, api, flush, edit, toast }) {
         return;
       }
       if (mode === 'revise') {
-        const ready = await prepareRevisions({ ...helpers, b: refine(), size: sectionLimit(b), scope: scope.value,
-          split: sections, basis: outlineKey });
-        status.textContent = ready ? 'Preview ready. Open each chapter to compare and apply changes.' : 'Kept the existing preview.';
+        const verify = $('reviewVerify')?.checked ?? false;
+        const ready = await prepareRevisions({
+          ...helpers,
+          b: refine(),
+          size: sectionLimit(b),
+          scope: scope.value,
+          split: sections,
+          basis: outlineKey,
+          verify,
+          verifyBudget: b,
+        });
+        status.textContent = ready ? 'Preview ready. Inspect diffs and apply by chapter.' : 'Kept the existing preview.';
         return;
       }
-      for (const [index, ch] of all.entries()) {
-        const parts = chunks(ch);
-        if (!parts.length) continue;
-        const source = fingerprint(ch.content);
-        const signature = JSON.stringify([memoryKey, b, count.value, data.brief, source, outlineKey]);
-        let entry = data.chapters[ch.id];
-        if (scope.value && scope.value !== ch.id) {
-          if (index < all.findIndex(c => c.id === scope.value) && entry?.source === source) previous.push(...entry.parts);
-          continue;
-        }
-        if (entry?.signature !== signature) {
-          if (entry?.parts.some(part => part.notes !== [part.continuity, part.edit].filter(Boolean).join('\n'))) {
-            data.savedNotes ||= {};
-            data.savedNotes[ch.id] = entry.parts.map(part => part.notes).join('\n\n');
+
+      const lenses = selectedLenses();
+      const specialistLenses = lenses.filter(l => l !== 'classic');
+      if (specialistLenses.length) {
+        const available = Math.floor((b.context - b.output - 1024) * 0.39);
+        await runSpecialistDesk({
+          ...helpers,
+          lenses: specialistLenses,
+          scope: scope.value,
+          basis: outlineKey,
+          contextFor: (idx, prevParts) => clip(storyContext(book, prevParts, idx, available), available),
+        });
+      }
+
+      if (lenses.includes('classic')) {
+        for (const [index, ch] of all.entries()) {
+          const parts = chunks(ch);
+          if (!parts.length) continue;
+          const source = fingerprint(ch.content);
+          const signature = JSON.stringify([memoryKey, b, count.value, data.brief, source, outlineKey]);
+          let entry = data.chapters[ch.id];
+          if (scope.value && scope.value !== ch.id) {
+            if (index < all.findIndex(c => c.id === scope.value) && entry?.source === source) previous.push(...entry.parts);
+            continue;
           }
-          entry = { source, signature, basis: outlineKey, model: b.model, brief: data.brief, parts: [], total: parts.length };
-        }
-        previous.push(...entry.parts);
-        for (let i = entry.parts.length; i < parts.length; i++) {
-          const { start, end } = parts[i];
-          status.textContent = 'Reviewing ' + ch.title + ' · section ' + (i + 1) + ' of ' + parts.length;
-          const available = Math.floor((b.context - b.output - 1024) * 0.39);
-          const context = clip(storyContext(book, previous, index, available), available);
-          const report = await api('/review/section', {
-            method: 'POST', signal: controller.signal,
-            body: { model: b.model, context, passage: ch.content.slice(start, end) },
-          });
-          if (controller.signal.aborted) return;
-          const part = { ...report, start, end, notes: [report.continuity, report.edit].filter(Boolean).join('\n') };
-          entry.parts.push(part);
-          data.chapters[ch.id] = entry;
-          previous.push(part);
-          await save(book);
-          if (controller.signal.aborted || state.book !== book) return;
-          results();
+          if (entry?.signature !== signature) {
+            if (entry?.parts.some(part => part.notes !== [part.continuity, part.edit].filter(Boolean).join('\n'))) {
+              data.savedNotes ||= {};
+              data.savedNotes[ch.id] = entry.parts.map(part => part.notes).join('\n\n');
+            }
+            entry = { source, signature, basis: outlineKey, model: b.model, brief: data.brief, parts: [], total: parts.length };
+          }
+          previous.push(...entry.parts);
+          for (let i = entry.parts.length; i < parts.length; i++) {
+            const { start, end } = parts[i];
+            status.textContent = 'Reviewing ' + ch.title + ' · section ' + (i + 1) + ' of ' + parts.length;
+            const available = Math.floor((b.context - b.output - 1024) * 0.39);
+            const context = clip(storyContext(book, previous, index, available), available);
+            const report = await api('/review/section', {
+              method: 'POST', signal: controller.signal,
+              body: { model: b.model, context, passage: ch.content.slice(start, end) },
+            });
+            if (controller.signal.aborted) return;
+            const part = { ...report, start, end, notes: [report.continuity, report.edit].filter(Boolean).join('\n') };
+            entry.parts.push(part);
+            data.chapters[ch.id] = entry;
+            previous.push(part);
+            await save(book);
+            if (controller.signal.aborted || state.book !== book) return;
+            results();
+          }
         }
       }
-      status.textContent = 'Review complete. Open a chapter below to edit the notes.';
+      status.textContent = specialistLenses.length
+        ? 'Editorial desk passes complete. Review findings below, then synthesize a revision plan.'
+        : 'Review complete. Open a chapter below to edit the notes.';
     } catch (e) {
       status.textContent = controller.signal.aborted ? 'Stopped. Saved sections are ready to resume.' : status.textContent + ' · ' + e.message;
     } finally {
       operation = null;
       form.disabled = false;
       stop.hidden = true;
-      memory.inert = list.inert = batch.inert = false;
+      memory.inert = list.inert = batch.inert = desk.inert = planList.inert = false;
       $('saveReview').disabled = false;
       $('settingsBtn').disabled = $('modelSelect').disabled = false;
       if (book === state.book) { results(); statusLine(); }
     }
-  };
+  }
   return { render, refresh: statusLine, save, stop: () => operation?.abort(), busy: () => !!operation };
 }

@@ -6,4 +6,4 @@ Use synthetic stories in an isolated library for testing. Set INKWELL_BOOKS to a
 
 The original upstream is the upstream remote. The working repository is origin. Check the current branch and local changes before editing. Preserve the MIT notice, existing book formats, offline writing and approval before replacing prose.
 
-Model routing and Ollama capabilities are in lib/workflow.js. Context estimates are in public/budget.js. The review editor lives in public/review.js and public/editorial.js. Portable SQLite snapshots are handled by lib/database.js and lib/backup.js. Keep thinking data separate from prose, reports and logs.
+Model routing and Ollama capabilities are in lib/workflow.js. Agentic editorial schemas, specialist lenses and verification prompts live in lib/agents.js. Context estimates are in public/budget.js. Shared word-level diff helpers live in public/diff.js. The review editor lives in public/review.js and public/editorial.js. Portable SQLite snapshots are handled by lib/database.js and lib/backup.js. Keep thinking data separate from prose, reports and logs.

@@ -43,12 +43,13 @@ The live library stays in editable folders. SQLite snapshots have a versioned ma
 SELECT book_id, path, CAST(content AS TEXT) FROM files WHERE path LIKE 'chapters/%.md';
 ~~~
 
-### Review a long draft
+### Review a long draft (4-stage agentic editorial desk)
 
 1. **Build story memory** processes all chapters in order, even for a single-chapter review. It saves a chapter summary with running character development, ages, locations, details, plot and style. Check model-generated facts against the source. Edit any completed memory entry and choose **Save review** to keep a correction. The next run refreshes changed chapters and dependent memory.
-2. **Review or resume** builds missing memory first, then checks the selected material against the condensed book, your brief, the outline and story bible. Each finished section is saved. Keep the tab open during generation. Stop and resume using the same settings.
-3. **Revise from my notes** takes a new instruction and prepares a separate draft sequentially using the rewrite model. Each call includes context from preceding revisions. Compare and edit the proposals, keep individual originals, then apply a chapter or approve all ready chapters. Undo is available per chapter until the preview is replaced or the text changes. Export a book snapshot for longer-term history.
-4. **Open in Write** on a report selects a single passage and sends its editable notes to the composer for a focused rewrite.
+2. **Run editorial desk** runs specialist passes across your choice of lenses (**Continuity & Canon**, **Pacing & Structure**, **Character & Voice**, **Line & Craft**, plus classic section summary) against the condensed book, your brief, the outline and story bible. Each finished section checkpoints automatically; stop and resume any time, filter by lens or severity, toggle findings for inclusion, or click **Open in Write** to jump directly to the quoted passage.
+3. **Synthesize revision plan** acts as a managing editor: it deduplicates approved specialist findings into an ordered, editable list of per-chapter and book-wide directives.
+4. **Revise from plan & notes** takes your approved directives and instructions and prepares a separate draft sequentially using the rewrite model. With **Self-verify** enabled, a verifier pass checks each rewritten section against the requested edits and canon and runs at most one bounded repair pass before saving. Inspect inline word-level diffs or switch to **Edit text**, keep individual originals, then apply a chapter or approve all ready chapters. Undo is available per chapter until the preview is replaced or the text changes. Export a book snapshot for longer-term history.
+5. **Write Studio companion tools** — in **Write**, the right rail provides **Compose** (passage **Critique** before rewriting, quick direction chips, and **Revise**), **Beats** (chapter status, summary, interactive beat checklist with `[done]`/`[remaining]` context awareness, and **Generate beats**), and **Bible** (live-searchable characters, locations, tone, and running summary), alongside **Focus** mode (`Ctrl+Shift+F`) and **Undo AI change**.
 
 Open WebUI chat exports in JSON are supported as manuscript input. Select one conversation and preview its assistant replies. Inkwell follows the active branch when available, skipping user prompts and common reasoning blocks. This imports draft text only. Chats, model presets and the Open WebUI database are separate formats.
 

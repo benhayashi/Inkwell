@@ -1,4 +1,9 @@
 import { editorialMessages, memoryResult, memorySchema, outlineSchema } from './lib/editor.js';
+import {
+  reviewSectionSchema, agentPassSchema, revisionPlanSchema, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema,
+  agentPassMessages, revisionPlanMessages, verifyRevisionMessages, critiquePassageMessages, chapterBeatsMessages,
+  validateAgentPass, validateRevisionPlan, validateVerification, validateCritique, validateChapterBeats,
+} from './lib/agents.js';
 import { budget, estimatedTokens } from './public/budget.js';
 import { sections as splitSections } from './public/review.js';
 import { backup, restore } from './lib/backup.js';
@@ -12,7 +17,7 @@ import { Readable } from 'node:stream';
 
 import os from 'node:os';
 
-import { listRunners, providerFor, cloudProvider, cloudConfigured, ollama, ollamaDiagnose, OLLAMA_HOST, CLOUD_SERVICES, CLOUD_PREFIX } from './lib/ollama.js';
+import { listRunners, providerFor, cloudProvider, cloudConfigured, isCloudModel, ollama, ollamaDiagnose, OLLAMA_HOST, CLOUD_SERVICES, CLOUD_PREFIX } from './lib/ollama.js';
 import * as store from './lib/store.js';
 import { systemPrompt, buildWriteMessages } from './lib/context.js';
 import { interviewMessages, outlineMessages, bibleSeedMessages, summaryMessages, nextQuestionMessages, validateInterviewSuggestion, refineOutlineMessages, designMessages, spreadPlanMessages, visualBibleMessages, illustrationMessages } from './lib/prompts.js';
@@ -126,7 +131,9 @@ async function P(req, requested) {
   const task = taskFor(req.path, req.body?.action);
   const model = settings.profiles?.[task]?.model || requested;
   if (typeof model === 'string' && model.startsWith(CLOUD_PREFIX)) {
-    if (task === 'review' && req.path !== '/api/summary') throw new Error('Review requires a local Ollama model.');
+    if (task === 'review' && !['/api/summary', '/api/write/critique'].includes(req.path)) {
+      throw new Error('Review requires a local Ollama model.');
+    }
     return providerFor(model, settings);
   }
   async function call(method, args) {
@@ -266,6 +273,8 @@ app.post('/api/review/section', asyncH(async (req, res) => {
   if (!localModel(model) || typeof passage !== 'string' || !passage.trim() || typeof context !== 'string') {
     return res.status(400).json({ error: 'Select a local review model and a manuscript section.' });
   }
+  const settings = await store.getSettings();
+  const limits = budget(settings, 'review', model);
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   const messages = [
@@ -277,16 +286,117 @@ app.post('/api/review/section', asyncH(async (req, res) => {
       'edit (one concrete proposed change with a brief quote from this section). Do not rewrite prose.' },
     { role: 'user', content: context + '\n\nMANUSCRIPT SECTION\n' + passage },
   ];
-  const text = await (await P(req, model)).chatOnce({
-    model, messages, format: 'json', signal: controller.signal,
-    options: { ...await planOptions(), temperature: 0.2, num_predict: 2048 },
+  let truncated = false;
+  const args = await prepareCall(settings, 'review', {
+    model: limits.model, messages, format: reviewSectionSchema, signal: controller.signal,
+    options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.2 },
+    onStats: stats => { truncated = stats.reason === 'length' || (!stats.reason && stats.generated >= limits.output); },
   });
+  const text = await ollama.chatOnce(args);
+  if (truncated) return res.status(502).json({ error: 'Response cut short. Raise response tokens or use smaller sections.' });
   const report = parseJsonLoose(text);
   const keys = ['recap', 'flow', 'continuity', 'edit'];
   if (!keys.every(k => typeof report?.[k] === 'string') || !report.recap.trim() || !report.flow.trim()) {
     return res.status(502).json({ error: 'Incomplete review. Increase response tokens or retry this section.' });
   }
   res.json(Object.fromEntries(keys.map(k => [k, report[k].trim()])));
+}));
+
+app.post('/api/review/agent-pass', asyncH(async (req, res) => {
+  const { model, lens, context, passage } = req.body || {};
+  if (!localModel(model)) return res.status(400).json({ error: 'Select a local Ollama model for the editorial desk.' });
+  const settings = await store.getSettings();
+  const limits = budget(settings, 'review', model);
+  const messages = agentPassMessages({ lens, context, passage });
+  const size = estimatedTokens(messages.map(m => m.content).join('\n'));
+  if (size + 512 + limits.output > limits.context) {
+    return res.status(400).json({ error: 'Reduce section size or increase context for review.' });
+  }
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  let truncated = false;
+  const args = await prepareCall(settings, 'review', {
+    model: limits.model, messages, format: agentPassSchema, signal: controller.signal,
+    options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.2 },
+    onStats: stats => { truncated = stats.reason === 'length' || (!stats.reason && stats.generated >= limits.output); },
+  });
+  const answer = await ollama.chatOnce(args);
+  if (truncated) return res.status(502).json({ error: 'Response cut short. Raise response tokens or use smaller sections.' });
+  res.json(validateAgentPass(parseJsonLoose(answer), lens));
+}));
+
+app.post('/api/review/plan-revisions', asyncH(async (req, res) => {
+  const { model, brief, findings, chapters } = req.body || {};
+  if (!localModel(model)) return res.status(400).json({ error: 'Select a local Ollama model to synthesize the revision plan.' });
+  const settings = await store.getSettings();
+  const limits = budget(settings, 'review', model);
+  const messages = revisionPlanMessages({ brief, findings, chapters });
+  const size = estimatedTokens(messages.map(m => m.content).join('\n'));
+  if (size + 512 + limits.output > limits.context) {
+    return res.status(400).json({ error: 'Too many findings for the review context window. Deselect minor notes or raise review context.' });
+  }
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  let truncated = false;
+  const args = await prepareCall(settings, 'review', {
+    model: limits.model, messages, format: revisionPlanSchema, signal: controller.signal,
+    options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.25 },
+    onStats: stats => { truncated = stats.reason === 'length' || (!stats.reason && stats.generated >= limits.output); },
+  });
+  const answer = await ollama.chatOnce(args);
+  if (truncated) return res.status(502).json({ error: 'Revision plan cut short. Raise response tokens in Settings.' });
+  const validIds = (chapters || []).map(c => c.id).filter(Boolean);
+  res.json(validateRevisionPlan(parseJsonLoose(answer), validIds));
+}));
+
+app.post('/api/review/verify', asyncH(async (req, res) => {
+  const { model, notes, original, revised, context } = req.body || {};
+  if (!localModel(model)) return res.status(400).json({ error: 'Select a local Ollama model for revision verification.' });
+  const settings = await store.getSettings();
+  const limits = budget(settings, 'review', model);
+  const messages = verifyRevisionMessages({ notes, original, revised, context });
+  const size = estimatedTokens(messages.map(m => m.content).join('\n'));
+  if (size + 256 + Math.min(limits.output, 1024) > limits.context) {
+    return res.status(400).json({ error: 'Passage too large for verification context. Use smaller sections.' });
+  }
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  const args = await prepareCall(settings, 'review', {
+    model: limits.model, messages, format: verifyRevisionSchema, signal: controller.signal,
+    options: { num_ctx: limits.context, num_predict: Math.min(limits.output, 1024), temperature: 0.1 },
+  });
+  const answer = await ollama.chatOnce(args);
+  res.json(validateVerification(parseJsonLoose(answer)));
+}));
+
+app.post('/api/write/critique', asyncH(async (req, res) => {
+  const { model, meta, bible, chapter, priorText, followingText, selection } = req.body || {};
+  const settings = await store.getSettings();
+  const chosen = settings.profiles?.review?.model || model;
+  const messages = critiquePassageMessages({ meta, bible, chapter, priorText, followingText, selection });
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  const format = isCloudModel(chosen) ? 'json' : critiqueSchema;
+  const answer = await (await P(req, model)).chatOnce({
+    model, messages, format, signal: controller.signal,
+    options: { ...await planOptions(), temperature: 0.25, num_predict: 1536 },
+  });
+  res.json(validateCritique(parseJsonLoose(answer)));
+}));
+
+app.post('/api/plan/chapter-beats', asyncH(async (req, res) => {
+  const { model, meta, bible, chapter, previousSummary, nextTitle } = req.body || {};
+  const settings = await store.getSettings();
+  const chosen = settings.profiles?.plan?.model || model;
+  const messages = chapterBeatsMessages({ meta, bible, chapter, previousSummary, nextTitle });
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  const format = isCloudModel(chosen) ? 'json' : chapterBeatsSchema;
+  const answer = await (await P(req, model)).chatOnce({
+    model, messages, format, signal: controller.signal,
+    options: { ...await planOptions(), temperature: 0.35, num_predict: 1536 },
+  });
+  res.json(validateChapterBeats(parseJsonLoose(answer)));
 }));
 
 app.post('/api/plan/extract', asyncH(async (req, res) => {

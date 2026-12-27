@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
   <meta name="theme-color" content="#0a0b10" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -14,24 +15,27 @@
   <link rel="stylesheet" href="workshop.css">
 </head>
 <body>
+<a href="#canvas" class="skip-link visually-hidden">Skip to workspace</a>
+<button class="btn ghost sm exit-focus" id="exitFocusBtn" hidden title="Exit focus mode (Ctrl+Shift+F)">✕ Exit focus</button>
 
 <div class="shell">
 
   <!-- ========== ICON RAIL ========== -->
-  <nav class="rail">
+  <nav class="rail" aria-label="Studio views">
     <div class="rail-logo" title="Inkwell">
-      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M20 3c-6 1-11 5-13 11l-2 5 5-2c6-2 9-7 10-13z"/><path d="M5 19c3-4 6-7 10-9"/>
       </svg>
     </div>
-    <button class="railbtn" data-nav="home"><svg viewBox="0 0 24 24"><path d="M3 10l9-7 9 7v10a1 1 0 01-1 1h-5v-7H9v7H4a1 1 0 01-1-1z"/></svg><span>Home</span></button>
-    <button class="railbtn" data-nav="outline"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.6"/><circle cx="18" cy="12" r="2.6"/><circle cx="6" cy="18" r="2.6"/><path d="M8.6 7.4l6.8 3.4M8.6 16.6l6.8-3.4"/></svg><span>Outline</span></button>
-    <button class="railbtn" data-nav="review" title="Review the manuscript"><svg viewBox="0 0 24 24"><path d="M4 4h14v7M4 4v16h7M7 8h8M7 12h4"/><circle cx="16" cy="16" r="4"/><path d="m19 19 3 3"/></svg><span>Review</span></button>
-    <button class="railbtn" data-nav="notes"><svg viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5M8 13h8M8 17h6"/></svg><span>Notes</span></button>
-    <button class="railbtn" data-nav="bible"><svg viewBox="0 0 24 24"><path d="M4 4h7a2 2 0 012 2v14a2 2 0 00-2-2H4z"/><path d="M20 4h-7a2 2 0 00-2 2v14a2 2 0 012-2h7z"/></svg><span>Bible</span></button>
-    <button class="railbtn" data-nav="cards"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.4"/><rect x="13" y="4" width="8" height="7" rx="1.4"/><rect x="3" y="13" width="8" height="7" rx="1.4"/><rect x="13" y="13" width="8" height="7" rx="1.4"/></svg><span>Cards</span></button>
-    <button class="railbtn" data-nav="pages"><svg viewBox="0 0 24 24"><path d="M12 5.5C10 4 7.5 3.6 5 4v14c2.5-.4 5 0 7 1.5 2-1.5 4.5-1.9 7-1.5V4c-2.5-.4-5 0-7 1.5z"/><path d="M12 5.5v14"/></svg><span>Pages</span></button>
-    <button class="railbtn" data-nav="export"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M4 19h16"/></svg><span>Export</span></button>
+    <button class="railbtn" data-nav="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10l9-7 9 7v10a1 1 0 01-1 1h-5v-7H9v7H4a1 1 0 01-1-1z"/></svg><span>Home</span></button>
+    <button class="railbtn" data-nav="outline"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.6"/><circle cx="18" cy="12" r="2.6"/><circle cx="6" cy="18" r="2.6"/><path d="M8.6 7.4l6.8 3.4M8.6 16.6l6.8-3.4"/></svg><span>Outline</span></button>
+    <button class="railbtn" data-nav="write"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg><span>Write</span></button>
+    <button class="railbtn" data-nav="review" title="Review the manuscript"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h14v7M4 4v16h7M7 8h8M7 12h4"/><circle cx="16" cy="16" r="4"/><path d="m19 19 3 3"/></svg><span>Review</span></button>
+    <button class="railbtn" data-nav="notes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5z"/><path d="M14 3v5h5M8 13h8M8 17h6"/></svg><span>Notes</span></button>
+    <button class="railbtn" data-nav="bible"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7a2 2 0 012 2v14a2 2 0 00-2-2H4z"/><path d="M20 4h-7a2 2 0 00-2 2v14a2 2 0 012-2h7z"/></svg><span>Bible</span></button>
+    <button class="railbtn" data-nav="cards"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="8" height="7" rx="1.4"/><rect x="13" y="4" width="8" height="7" rx="1.4"/><rect x="3" y="13" width="8" height="7" rx="1.4"/><rect x="13" y="13" width="8" height="7" rx="1.4"/></svg><span>Cards</span></button>
+    <button class="railbtn" data-nav="pages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.5C10 4 7.5 3.6 5 4v14c2.5-.4 5 0 7 1.5 2-1.5 4.5-1.9 7-1.5V4c-2.5-.4-5 0-7 1.5z"/><path d="M12 5.5v14"/></svg><span>Pages</span></button>
+    <button class="railbtn" data-nav="export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M4 19h16"/></svg><span>Export</span></button>
   </nav>
 
   <div class="stack">
@@ -44,6 +48,7 @@
       <div class="seg" id="seg" hidden>
         <button data-seg="outline">Plan</button>
         <button data-seg="write">Write</button>
+        <button data-seg="review">Review</button>
         <button data-seg="bible">Bible</button>
       </div>
       <div class="spacer"></div>
@@ -60,7 +65,7 @@
     <div class="workspace" id="workspace">
 
       <!-- ---------- SIDEBAR ---------- -->
-      <aside class="sidebar" id="sidebar">
+      <aside class="sidebar" id="sidebar" aria-label="Books and chapters">
         <button class="btn primary block" id="newBookBtn">＋ New book</button>
 
         <div class="side-label">Your books</div>
@@ -155,11 +160,16 @@
             </div>
 
             <details class="report"><summary>Generate story bible from context</summary>
-              <label>Source<select id="factSource"><option value="chapters">Chapter text</option><option value="summaries">Chapter summaries</option></select></label>
-              <button class="btn ghost sm" id="factRun">Generate updates</button>
+              <label>Source<select id="factSource"><option value="chapters">All chapter text</option><option value="current">Current chapter text</option><option value="summaries">Chapter summaries</option></select></label>
+              <div class="backup-buttons">
+                <button class="btn ghost sm" id="factRun">Generate updates</button>
+                <button class="btn ghost sm" id="factStop" hidden>Stop</button>
+              </div>
               <p id="factStatus" role="status"></p>
-              <details id="factPreview" hidden><summary>Preview changes</summary><pre style="white-space:pre-wrap"></pre>
-              <button class="btn primary" id="factApply">Apply to story bible</button></details>
+              <details id="factPreview" hidden><summary>Preview &amp; select changes</summary>
+                <div id="factItems" class="fact-items"></div>
+                <button class="btn primary sm" id="factApply">Apply selected to story bible</button>
+              </details>
             </details>
             <div class="syncbar" id="syncBar" hidden></div>
 
@@ -192,55 +202,109 @@
             </div>
             <textarea id="editor" class="editor" spellcheck="true" placeholder="Start writing, or ask Inkwell to continue…"></textarea>
             <div class="editor-foot">
-              <span id="wordcount">0 words</span><span id="saveState"></span><button class="btn ghost sm" id="saveChapter">Save chapter</button>
+              <span id="wordcount">0 words</span><span id="saveState"></span>
+              <button class="btn ghost sm" id="undoAiBtn" hidden title="Restore prose before the last accepted AI change">Undo AI change</button>
+              <button class="btn ghost sm" id="focusBtn" title="Distraction-free writing (Ctrl+Shift+F)">Focus</button>
+              <button class="btn ghost sm" id="saveChapter">Save chapter</button>
             </div>
           </div>
-          <aside class="aipanel">
-            <div class="ai-actions">
-              <div id="chapterBudget"></div><div id="lastUsage" class="submeta" aria-live="polite"></div>
-              <div class="selinfo" id="selInfo">Select a passage to revise it</div>
-              <button class="btn ghost block" id="readAloudBtn" hidden>🔊 Read this aloud</button>
-              <button class="btn primary block" data-action="continue">✍️ Continue writing</button>
-              <button class="btn notes block" id="reviseBtn">📝 Revise with notes…</button>
-              <div class="row">
-                <button class="btn ghost half" data-action="rewrite">Quick rewrite</button>
-                <button class="btn ghost half" data-action="expand">Expand</button>
-              </div>
-              <button class="btn ghost block" data-action="describe">Describe / set the scene</button>
-              <input id="ai-instruction" class="instruction" placeholder="Optional direction (e.g. 'raise the tension')" />
+          <aside class="aipanel" aria-label="Writing assistant">
+            <div class="seg small ai-tabs" id="aiTabs" role="tablist" aria-label="Studio tools">
+              <button type="button" role="tab" aria-selected="true" data-aitab="compose" class="on">Compose</button>
+              <button type="button" role="tab" aria-selected="false" data-aitab="beats">Beats</button>
+              <button type="button" role="tab" aria-selected="false" data-aitab="bible">Bible</button>
             </div>
 
-            <!-- Picture books: the other half of the spread. -->
-            <div class="illus pictureonly" id="illusPanel" hidden>
-              <div class="illus-head"><span class="side-label">The picture</span><span class="submeta" id="illusState"></span></div>
-              <label class="illus-label">What this spread shows
-                <textarea id="ill-art" rows="2" placeholder="Mila, very small, at the bottom of a staircase that goes up out of the frame."></textarea>
-              </label>
-              <button class="btn gold-ghost block" id="ill-prompt-btn">✦ Write the image prompt</button>
-              <label class="illus-label">Prompt sent to the image model
-                <textarea id="ill-prompt" rows="4" placeholder="Generated from the words above, the locked style and your characters' looks — edit it freely."></textarea>
-              </label>
-              <button class="btn primary block" id="ill-draw-btn">🎨 Draw this spread</button>
-              <button class="linkbtn block" id="ill-cancel-btn" hidden>Stop drawing</button>
-              <div class="illus-preview" id="illusPreview" hidden></div>
-              <div class="planerr" id="illusErr" hidden></div>
-            </div>
-            <div class="notes-composer" id="notesComposer" hidden>
-              <div class="nc-head"><span id="nc-title">Your notes on this passage</span><button class="iconbtn sm" id="nc-close">✕</button></div>
-              <div class="nc-excerpt" id="nc-excerpt"></div>
-              <div class="nc-chips" id="nc-chips"></div>
-              <textarea id="nc-notes" rows="5" placeholder="What should change?&#10;&#10;e.g. Too much exposition — cut the backstory. Her anger should be cold, not loud."></textarea>
-              <button class="btn primary block" id="nc-run">Revise this passage →</button>
-            </div>
-            <div class="suggestion" id="suggestion" hidden>
-              <div class="sug-head"><span id="sug-label">Suggestion</span><button class="iconbtn sm" id="sug-close">✕</button></div>
-              <div class="sug-body" id="sug-body"></div>
-              <div class="sug-actions">
-                <button class="btn primary" id="sug-accept">Accept</button>
-                <button class="btn notes" id="sug-again" hidden>More notes ↻</button>
-                <button class="btn ghost" id="sug-retry">Retry</button>
-                <button class="btn ghost" id="sug-reject">Discard</button>
+            <div class="ai-tab-body" id="aiTab-compose">
+              <div class="ai-actions">
+                <div id="chapterBudget"></div><div id="lastUsage" class="submeta" aria-live="polite"></div>
+                <div class="selinfo" id="selInfo">Select a passage to critique or revise it</div>
+                <button class="btn ghost block" id="readAloudBtn" hidden>🔊 Read this aloud</button>
+                <button class="btn primary block" data-action="continue">✍️ Continue writing</button>
+                <div class="nc-chips" id="dirChips" aria-label="Quick continue directions">
+                  <button type="button" class="chip" data-dir="Hit the next remaining chapter beat.">Next beat</button>
+                  <button type="button" class="chip" data-dir="Advance the scene through sharp dialogue.">Dialogue</button>
+                  <button type="button" class="chip" data-dir="Deepen the POV character's interior reaction.">Deepen POV</button>
+                  <button type="button" class="chip" data-dir="Ground the scene in concrete sensory detail.">Sensory</button>
+                </div>
+                <div class="row">
+                  <button class="btn ghost half" id="critiqueBtn" title="Get editorial critique before rewriting">🔍 Critique</button>
+                  <button class="btn notes half" id="reviseBtn">📝 Revise…</button>
+                </div>
+                <div class="row">
+                  <button class="btn ghost half" data-action="rewrite">Quick rewrite</button>
+                  <button class="btn ghost half" data-action="expand">Expand</button>
+                </div>
+                <button class="btn ghost block" data-action="describe">Describe / set the scene</button>
+                <input id="ai-instruction" class="instruction" placeholder="Optional direction (e.g. 'raise the tension')" />
               </div>
+
+              <div class="critique-box" id="critiqueBox" hidden>
+                <div class="nc-head"><span>Passage critique</span><button class="iconbtn sm" id="critiqueClose" aria-label="Close critique">✕</button></div>
+                <div id="critiqueBody"></div>
+              </div>
+
+              <!-- Picture books: the other half of the spread. -->
+              <div class="illus pictureonly" id="illusPanel" hidden>
+                <div class="illus-head"><span class="side-label">The picture</span><span class="submeta" id="illusState"></span></div>
+                <label class="illus-label">What this spread shows
+                  <textarea id="ill-art" rows="2" placeholder="Mila, very small, at the bottom of a staircase that goes up out of the frame."></textarea>
+                </label>
+                <button class="btn gold-ghost block" id="ill-prompt-btn">✦ Write the image prompt</button>
+                <label class="illus-label">Prompt sent to the image model
+                  <textarea id="ill-prompt" rows="4" placeholder="Generated from the words above, the locked style and your characters' looks — edit it freely."></textarea>
+                </label>
+                <button class="btn primary block" id="ill-draw-btn">🎨 Draw this spread</button>
+                <button class="linkbtn block" id="ill-cancel-btn" hidden>Stop drawing</button>
+                <div class="illus-preview" id="illusPreview" hidden></div>
+                <div class="planerr" id="illusErr" hidden></div>
+              </div>
+              <div class="notes-composer" id="notesComposer" hidden>
+                <div class="nc-head"><span id="nc-title">Your notes on this passage</span><button class="iconbtn sm" id="nc-close">✕</button></div>
+                <div class="nc-excerpt" id="nc-excerpt"></div>
+                <div class="nc-chips" id="nc-chips"></div>
+                <textarea id="nc-notes" rows="5" placeholder="What should change?&#10;&#10;e.g. Too much exposition — cut the backstory. Her anger should be cold, not loud."></textarea>
+                <button class="btn primary block" id="nc-run">Revise this passage →</button>
+              </div>
+              <div class="suggestion" id="suggestion" hidden>
+                <div class="sug-head"><span id="sug-label">Suggestion</span><button class="iconbtn sm" id="sug-close">✕</button></div>
+                <div class="sug-body" id="sug-body"></div>
+                <div class="sug-actions">
+                  <button class="btn primary" id="sug-accept">Accept</button>
+                  <button class="btn notes" id="sug-again" hidden>More notes ↻</button>
+                  <button class="btn ghost" id="sug-retry">Retry</button>
+                  <button class="btn ghost" id="sug-reject">Discard</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="ai-tab-body" id="aiTab-beats" hidden>
+              <label class="illus-label">Status
+                <select id="ed-chapter-status">
+                  <option value="planned">Planned</option>
+                  <option value="draft">Drafting</option>
+                  <option value="revised">Revised</option>
+                  <option value="final">Final</option>
+                </select>
+              </label>
+              <label class="illus-label">Chapter summary
+                <textarea id="ed-chapter-summary-edit" rows="3" placeholder="What happens in this chapter…"></textarea>
+              </label>
+              <div class="side-head">
+                <span class="side-label">Scene beats</span>
+                <button type="button" class="btn gold-ghost sm" id="genBeatsBtn">✦ Generate beats</button>
+              </div>
+              <div class="beat-list" id="ed-beat-list"></div>
+              <div class="row beat-add-row">
+                <input id="ed-add-beat" class="instruction" placeholder="Add a scene beat…" />
+                <button type="button" class="btn ghost sm" id="ed-add-beat-btn">＋</button>
+              </div>
+            </div>
+
+            <div class="ai-tab-body" id="aiTab-bible" hidden>
+              <input id="writeBibleSearch" class="instruction" type="search" placeholder="Search characters, locations, tone…" aria-label="Search story bible" />
+              <div id="writeBibleList" class="write-bible-list"></div>
+              <button type="button" class="btn ghost sm block" id="writeOpenBibleBtn">Open full Story Bible →</button>
             </div>
           </aside>
         </section>
@@ -282,12 +346,18 @@
           </div>
         </section>
 
-        <!-- NOTES -->
+        <!-- REVIEW (4-STAGE AGENTIC EDITORIAL DESK) -->
         <section class="view" id="view-review" hidden>
           <div class="pane narrow">
-            <div class="pane-head"><div><h1>Manuscript review</h1>
-              <div class="submeta">Check chapter transitions, pacing and continuity against the outline and story bible.</div></div>
+            <div class="pane-head"><div><h1>Editorial desk</h1>
+              <div class="submeta">Four-stage agentic editing: story memory, specialist lenses, revision planning, and verified prose rewrites.</div></div>
               <button class="btn ghost sm" id="saveReview">Save review</button></div>
+            <ol class="pipeline-steps" id="reviewStepper" aria-label="Editorial pipeline stages">
+              <li class="pipe-step" id="stage1"><b>1</b><span>Story memory</span></li>
+              <li class="pipe-step" id="stage2"><b>2</b><span>Specialist desk</span></li>
+              <li class="pipe-step" id="stage3"><b>3</b><span>Revision plan</span></li>
+              <li class="pipe-step" id="stage4"><b>4</b><span>Verify &amp; apply</span></li>
+            </ol>
             <div class="card">
               <fieldset id="reviewForm">
                 <label>Editorial brief for this book
@@ -297,23 +367,36 @@
                   <label>Review scope<select id="reviewScope"></select></label>
                   <label>Section size in tokens<input type="number" id="reviewSize" min="128" max="131072" required></label>
                 </div>
+                <div class="lens-group">
+                  <span class="side-label">Editorial lenses (Stage 2)</span>
+                  <div class="lens-grid" id="reviewLenses">
+                    <label class="lens-pill"><input type="checkbox" value="continuity" checked><span>Continuity &amp; Canon</span></label>
+                    <label class="lens-pill"><input type="checkbox" value="pacing" checked><span>Pacing &amp; Structure</span></label>
+                    <label class="lens-pill"><input type="checkbox" value="voice" checked><span>Character &amp; Voice</span></label>
+                    <label class="lens-pill"><input type="checkbox" value="line"><span>Line &amp; Craft</span></label>
+                    <label class="lens-pill"><input type="checkbox" value="classic"><span>Classic summary</span></label>
+                  </div>
+                </div>
                 <p class="sethint" id="reviewEstimate"></p>
-                <p class="sethint">First, summarize every chapter and track changes across the book. Review and revision reuse these summaries automatically.</p>
                 <div class="backup-buttons">
-                  <button class="btn ghost" id="memoryRun">Build story memory</button>
-                  <button class="btn primary" id="reviewRun">Review or resume</button>
+                  <button class="btn ghost" id="memoryRun">1. Build story memory</button>
+                  <button class="btn primary" id="reviewRun">2. Run editorial desk</button>
+                  <button class="btn gold-ghost" id="planRevisionsRun">3. Synthesize revision plan</button>
                 </div>
                 <details class="report" id="rewritePanel">
-                  <summary>Revise from my notes</summary>
-                  <label>Changes to make in the selected scope<textarea rows="3" id="revisionBrief" maxlength="2000" placeholder="Change the ship’s name to Meridian. Keep the narrator’s dry humor."></textarea></label>
+                  <summary>4. Revise from plan &amp; notes</summary>
+                  <label>Additional instructions for the selected scope<textarea rows="3" id="revisionBrief" maxlength="2000" placeholder="Change the ship’s name to Meridian. Keep the narrator’s dry humor."></textarea></label>
+                  <label class="setcheck"><input type="checkbox" id="reviewVerify" checked> Self-verify each revised section against notes &amp; canon (1 bounded repair if needed)</label>
                   <p class="sethint" id="revisionEstimate"></p>
-                  <button class="btn gold-ghost" id="revisionRun">Prepare revisions</button>
+                  <button class="btn gold-ghost" id="revisionRun">Prepare verified revisions</button>
                 </details>
               </fieldset>
               <button class="btn ghost" id="reviewStop" hidden>Stop</button>
               <p id="reviewStatus" role="status"></p>
             </div>
+            <div id="revisionPlanList"></div>
             <div id="revisionList"></div>
+            <div id="deskList"></div>
             <div id="memoryList"></div>
             <div id="reviewList"></div>
           </div>
@@ -405,7 +488,7 @@
       </main>
 
       <!-- ---------- CONTEXT PANEL ---------- -->
-      <aside class="context" id="context">
+      <aside class="context" id="context" aria-label="Story compass and context">
         <div class="ctxcard">
           <div class="ctxhead">
             <div><span class="eyebrow">Story compass</span><h3>Shape the whole idea</h3></div>
@@ -464,12 +547,11 @@
 </div>
 
 <!-- ========== REFINE STRUCTURE ========== -->
-<div class="modal-back" id="refineModal" hidden>
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="refineTitle">
-    <div class="modal-head">
-      <h2 id="refineTitle">Refine structure</h2>
-      <button class="iconbtn" id="refineClose" title="Close">✕</button>
-    </div>
+<dialog class="modal" id="refineModal" closedby="any" aria-labelledby="refineTitle">
+  <div class="modal-head">
+    <h1 id="refineTitle" class="modal-title">Refine structure</h1>
+    <button class="iconbtn" id="refineClose" title="Close" aria-label="Close refine structure">✕</button>
+  </div>
 
     <div class="modal-body">
       <!-- STEP 1 — compose the critique -->
@@ -509,16 +591,14 @@
       <button class="btn primary" id="refineRun">Refine structure →</button>
       <button class="btn primary" id="refineAccept" hidden>Accept new structure</button>
     </div>
-  </div>
-</div>
+</dialog>
 
 <!-- ========== SETTINGS ========== -->
-<div class="modal-back" id="settingsModal" hidden>
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="setTitle">
-    <div class="modal-head">
-      <h2 id="setTitle">Settings</h2>
-      <button class="iconbtn" id="setClose" title="Close">✕</button>
-    </div>
+<dialog class="modal" id="settingsModal" closedby="any" aria-labelledby="setTitle">
+  <div class="modal-head">
+    <h1 id="setTitle" class="modal-title">Settings</h1>
+    <button class="iconbtn" id="setClose" title="Close" aria-label="Close settings">✕</button>
+  </div>
 
     <div class="modal-body">
       <section class="setsec appearance-settings">
@@ -706,8 +786,7 @@
       <button class="btn ghost" id="setCancel">Cancel</button>
       <button class="btn primary" id="setSave">Save settings</button>
     </div>
-  </div>
-</div>
+</dialog>
 
 <div class="scrim" id="scrim" hidden></div>
 <button class="fab mobonly" id="aiFab" hidden title="AI tools">✦</button>

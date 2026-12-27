@@ -1,4 +1,5 @@
 import { mergeOutlineFacts } from './outline-facts.js';
+import { wordDiff } from './diff.js';
 import { fingerprint } from './editorial.js';
 import { setupProfiles } from './profiles.js';
 import { sections, setupReview } from './review.js';
@@ -100,6 +101,7 @@ const state = {
   mapMode: window.matchMedia('(max-width: 860px)').matches ? 'list' : 'map',
   revision: null, lastSuggestion: null, refine: null,
   settings: null, models: [],
+  aiTab: 'compose', focusMode: false, lastAiUndo: null,
 };
 
 const chapters = () => state.book?.outline.chapters || [];
@@ -157,6 +159,18 @@ async function boot() {
     toast(friendlyError(e.reason).html.replace(/<[^>]+>/g, ''), 'err');
   });
   wire();
+  // Progressive enhancement: light-dismiss fallback for browsers without native closedby="any"
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (e, dialog) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+      let pressedOutside = false;
+      dialog.addEventListener('pointerdown', (e) => { pressedOutside = outside(e, dialog); });
+      dialog.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e, dialog)) dialog.close(); });
+    }
+  }
   go('home');
   await loadSettings();
   await loadLibrary();
@@ -215,7 +229,7 @@ async function refreshProvider() {
     } else state.model = preferred;
     $('modelSelect').value = state.model;
     $('set-model').value = state.model;
-    if (!$('settingsModal').hidden && !state.providerReady && !$('modelProfiles').matches(':focus-within')) profiles.open();
+    if ($('settingsModal').open && !state.providerReady && !$('modelProfiles').matches(':focus-within')) profiles.open();
     state.providerReady = true;
 
     if (state.view === 'review') review.refresh();
@@ -276,13 +290,15 @@ function openSettings() {
   renderImageSettings();
   renderConn();
   profiles.open();
-  $('settingsModal').hidden = false;
-  $('settingsModal').querySelector('.modal-body').scrollTop = 0;
+  const dlg = $('settingsModal');
+  if (!dlg.open) dlg.showModal();
+  dlg.querySelector('.modal-body').scrollTop = 0;
 }
 
 function closeSettings() {
   document.documentElement.dataset.theme = state.settings?.appearance?.theme || 'inkwell';
-  $('settingsModal').hidden = true;
+  const dlg = $('settingsModal');
+  if (dlg.open) dlg.close();
 }
 
 function renderThemePicker(theme) {
@@ -630,7 +646,8 @@ async function saveSettings() {
   state.model = state.settings.defaultModel || state.model;
   applySettings();
   // Keep Settings responsive even when the runner is unreachable.
-  $('settingsModal').hidden = true;
+  const dlg = $('settingsModal');
+  if (dlg.open) dlg.close();
   refreshProvider();
   if (state.view === 'review' && !review.busy()) review.refresh();
   toast('Settings saved.', 'ok');
@@ -801,9 +818,14 @@ function go(view) {
     closeComposer();
     closeSuggestion();
   }
+  if (view !== 'write' && state.focusMode) toggleFocusMode(false);
   if (state.view === 'write' && view !== 'write') foldOnLeave(state.chapterId);
   if (state.view !== view) $('canvas').scrollTop = 0;
   state.view = view;
+  const viewNames = { home: 'Library', outline: 'Outline', write: 'Write', review: 'Editorial desk', notes: 'Notes', bible: 'Story Bible', cards: 'Cards', pages: 'Pages', export: 'Export' };
+  document.title = state.book && view !== 'home'
+    ? `${viewNames[view] || view} — ${state.book.meta.title || 'Untitled'} | Inkwell`
+    : 'Inkwell — your local AI writing studio';
   els('.view').forEach((v) => (v.hidden = true));
   $('view-' + view).hidden = false;
   els('.railbtn').forEach((b) => b.classList.toggle('on', b.dataset.nav === view));
@@ -1056,16 +1078,35 @@ function renderMap() {
 }
 
 function renderList() {
-  $('listWrap').innerHTML = chapters().map((c, i) => `
+  const chs = chapters();
+  const actList = acts();
+  const actMap = new Map(actList.map((a, idx) => [a.id, a.subtitle || a.title || `Act ${idx + 1}`]));
+  $('listWrap').innerHTML = chs.map((c, i) => {
+    const status = c.status || (wc(c.content) > 400 ? 'draft' : 'planned');
+    const actOpts = actList.map((a, idx) =>
+      `<option value="${esc(a.id)}" ${a.id === c.actId ? 'selected' : ''}>${esc(a.subtitle || a.title || `Act ${idx + 1}`)}</option>`
+    ).join('');
+    return `
     <div class="lrow" data-node="${c.id}">
       <div class="ln">${i + 1}</div>
-      <div style="flex:1">
+      <div style="flex:1; min-width:0">
         <div class="lt">${esc(c.title || 'Untitled')}</div>
         ${c.summary ? `<div class="ls">${esc(c.summary)}</div>` : ''}
-        ${c.beats?.length ? `<div class="lb">${c.beats.map((b) => `<b>•</b>${esc(b)}`).join('<br/>')}</div>` : ''}
+        ${c.beats?.length ? `<div class="lb">${c.beats.map((b, bi) => `<b>•</b>${c.beatDone?.[bi] ? '<s>' + esc(b) + '</s>' : esc(b)}`).join('<br/>')}</div>` : ''}
+        <div class="lrow-meta">
+          <span class="status-badge ${esc(status)}">${esc(status)}</span>
+          <span class="lens-tag">${esc(actMap.get(c.actId) || 'Act I')}</span>
+          <span class="lw" style="margin-left:0">${nf(wc(c.content))} words</span>
+        </div>
       </div>
-      <div class="lw">${nf(wc(c.content))} words</div>
-    </div>`).join('');
+      <div class="lrow-actions" data-list-ctl>
+        <select data-act-pick="${c.id}" aria-label="Act for ${esc(c.title || 'chapter')}">${actOpts}</select>
+        <button type="button" class="iconbtn sm" data-move-up="${c.id}" title="Move up" aria-label="Move chapter up" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" class="iconbtn sm" data-move-dn="${c.id}" title="Move down" aria-label="Move chapter down" ${i === chs.length - 1 ? 'disabled' : ''}>↓</button>
+        <button type="button" class="iconbtn sm" data-del-ch="${c.id}" title="Delete chapter" aria-label="Delete chapter">✕</button>
+      </div>
+    </div>`;
+  }).join('');
 }
 
 function renderStats() {
@@ -1435,10 +1476,11 @@ function openRefine() {
   $('refineCurrent').textContent = `Currently ${chapters().length} chapters across ${acts().length} acts.`;
   $('refineChips').innerHTML = REFINE_CHIPS.map((c) => `<button class="chip" data-rchip="${esc(c)}">${esc(c)}</button>`).join('');
   state.refine = null;
-  $('refineModal').hidden = false;
+  const dlg = $('refineModal');
+  if (!dlg.open) dlg.showModal();
   $('refineNotes').focus();
 }
-const closeRefine = () => ($('refineModal').hidden = true);
+const closeRefine = () => { const dlg = $('refineModal'); if (dlg.open) dlg.close(); };
 function refineBackToNotes() {
   $('refineCompose').hidden = false; $('refinePreview').hidden = true;
   $('refineRun').hidden = false; $('refineAccept').hidden = true; $('refineBack').hidden = true;
@@ -1907,13 +1949,143 @@ function renderWrite() {
   const ch = currentChapter();
   renderChapterRail();
   $('ed-chapter-title').placeholder = unit('Chapter') + ' title';
-  if (!ch) { profiles.showBudget(); $('editor').value = ''; $('ed-chapter-title').value = ''; $('ed-chapter-summary').textContent = ''; renderIllustration(); return; }
+  $('undoAiBtn').hidden = !(state.lastAiUndo && state.lastAiUndo.bookId === state.book?.meta.id && state.lastAiUndo.chapterId === ch?.id);
+  if (state.book) {
+    document.title = `Write · ${ch?.title || 'Untitled'} — ${state.book.meta.title || 'Untitled'} | Inkwell`;
+  }
+  if (!ch) {
+    profiles.showBudget(); $('editor').value = ''; $('ed-chapter-title').value = ''; $('ed-chapter-summary').textContent = '';
+    renderIllustration(); renderWriteBeats(); renderWriteBible(); return;
+  }
   $('ed-chapter-title').value = ch.title || '';
   $('ed-chapter-summary').textContent = ch.summary || '';
   $('editor').value = ch.content || '';
   renderIllustration();
+  renderWriteBeats();
+  renderWriteBible();
   updateWordcount(); updateSelInfo();
   profiles.showBudget();
+}
+
+function switchAiTab(tab) {
+  state.aiTab = tab;
+  els('#aiTabs button').forEach((b) => {
+    const on = b.dataset.aitab === tab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  els('.ai-tab-body').forEach((p) => (p.hidden = p.id !== 'aiTab-' + tab));
+  if (tab === 'beats') renderWriteBeats();
+  if (tab === 'bible') renderWriteBible();
+}
+
+function renderWriteBeats() {
+  const ch = currentChapter();
+  const list = $('ed-beat-list');
+  const statusEl = $('ed-chapter-status');
+  const sumEl = $('ed-chapter-summary-edit');
+  if (!list || !statusEl || !sumEl) return;
+  if (!ch) {
+    statusEl.disabled = sumEl.disabled = $('genBeatsBtn').disabled = $('ed-add-beat-btn').disabled = true;
+    list.innerHTML = '<div class="submeta">Add a chapter to manage beats.</div>';
+    return;
+  }
+  statusEl.disabled = sumEl.disabled = $('genBeatsBtn').disabled = $('ed-add-beat-btn').disabled = false;
+  statusEl.value = ch.status || 'planned';
+  sumEl.value = ch.summary || '';
+  const beats = ch.beats || [];
+  list.replaceChildren();
+  if (!beats.length) {
+    const empty = document.createElement('div');
+    empty.className = 'submeta';
+    empty.textContent = 'No beats yet. Add one below or generate them from your Story Bible.';
+    list.append(empty);
+    return;
+  }
+  beats.forEach((beat, idx) => {
+    const done = !!ch.beatDone?.[idx];
+    const row = document.createElement('div');
+    row.className = 'beat-item' + (done ? ' done' : '');
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = done;
+    chk.ariaLabel = 'Mark beat done';
+    chk.onchange = () => {
+      ch.beatDone ||= [];
+      ch.beatDone[idx] = chk.checked;
+      row.classList.toggle('done', chk.checked);
+      saveOutlineDebounced();
+    };
+    const text = document.createElement('span');
+    text.textContent = beat;
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'iconbtn sm';
+    rm.textContent = '✕';
+    rm.title = 'Remove beat';
+    rm.onclick = () => {
+      ch.beats.splice(idx, 1);
+      if (Array.isArray(ch.beatDone)) ch.beatDone.splice(idx, 1);
+      renderWriteBeats();
+      saveOutlineDebounced();
+    };
+    row.append(chk, text, rm);
+    list.append(row);
+  });
+}
+
+function renderWriteBible() {
+  const box = $('writeBibleList');
+  if (!box || !state.book) return;
+  const q = ($('writeBibleSearch')?.value || '').trim().toLowerCase();
+  const b = state.book.bible || {};
+  const items = [];
+  for (const c of b.characters || []) {
+    const body = [c.role, c.description, c.arc, c.look].filter(Boolean).join(' · ');
+    if (!q || (c.name || '').toLowerCase().includes(q) || body.toLowerCase().includes(q)) {
+      items.push({ title: c.name || 'Unnamed character', meta: body || 'No details yet.' });
+    }
+  }
+  for (const l of b.locations || []) {
+    if (!q || (l.name || '').toLowerCase().includes(q) || (l.description || '').toLowerCase().includes(q)) {
+      items.push({ title: l.name || 'Unnamed location', meta: l.description || 'No details yet.' });
+    }
+  }
+  if (b.tone && (!q || 'tone'.includes(q) || b.tone.toLowerCase().includes(q))) {
+    items.push({ title: 'Tone', meta: b.tone });
+  }
+  if (b.styleGuide && (!q || 'style'.includes(q) || b.styleGuide.toLowerCase().includes(q))) {
+    items.push({ title: 'Style guide', meta: b.styleGuide });
+  }
+  if (b.runningSummary && (!q || 'summary story so far'.includes(q) || b.runningSummary.toLowerCase().includes(q))) {
+    items.push({ title: 'Story so far', meta: b.runningSummary });
+  }
+  box.innerHTML = items.length
+    ? items.map((it) => `<div class="wb-item"><b>${esc(it.title)}</b><span>${esc(it.meta)}</span></div>`).join('')
+    : '<div class="submeta">No matching Story Bible entries.</div>';
+}
+
+function toggleFocusMode(force) {
+  const next = typeof force === 'boolean' ? force : !state.focusMode;
+  if (next && state.view !== 'write') return;
+  state.focusMode = next;
+  document.querySelector('.shell').classList.toggle('focus-mode', next);
+  $('exitFocusBtn').hidden = !next;
+  if (next) $('editor').focus();
+}
+
+function undoLastAi() {
+  const u = state.lastAiUndo;
+  if (!u || u.bookId !== state.book?.meta.id || u.chapterId !== state.chapterId) return;
+  const ch = currentChapter();
+  if (!ch) return;
+  $('editor').value = u.previousContent;
+  ch.content = u.previousContent;
+  state.lastAiUndo = null;
+  $('undoAiBtn').hidden = true;
+  updateWordcount();
+  saveChapterDebounced();
+  toast('Restored prose before the last AI change.', 'ok');
 }
 
 function updateWordcount() { $('wordcount').textContent = nf(wc($('editor').value)) + ' words'; }
@@ -2155,7 +2327,7 @@ async function runAI(action) {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: currentAbort.signal,
       body: JSON.stringify({
         model: state.model, meta: state.book.meta, bible: state.book.bible,
-        chapter: { title: ch.title, summary: ch.summary, beats: ch.beats },
+        chapter: { title: ch.title, summary: ch.summary, beats: ch.beats, beatDone: ch.beatDone },
         priorText, followingText, selection, instruction, action, notes, previousAttempt,
       }),
     });
@@ -2219,6 +2391,7 @@ function acceptSuggestion() {
     closeSuggestion();
     return toast('The original passage changed. Make a new suggestion before accepting.', 'err');
   }
+  state.lastAiUndo = { bookId: s.bookId, chapterId: s.chapterId, previousContent: v };
   if (s.action === 'continue' || s.action === 'describe') {
     const at = s.action === 'describe' && s.caret != null ? s.caret : v.length;
     const before = v.slice(0, at);
@@ -2231,6 +2404,7 @@ function acceptSuggestion() {
     }
     editor.value = v.slice(0, selStart) + s.text + v.slice(selEnd);
   }
+  $('undoAiBtn').hidden = false;
   updateWordcount(); saveChapterDebounced(); closeSuggestion();
   state.revision = null;
   toast('Added to your draft.', 'ok');
@@ -2285,49 +2459,6 @@ function fixSeam(text, after) {
 }
 const spliceClean = (text, before, after) => fixSeam(stripTrailingEcho(stripLeadingEcho(text.trim(), before), after), after);
 
-function diffSegments(a, b) {
-  const A = a.split(/(\s+)/), B = b.split(/(\s+)/), n = A.length, m = B.length;
-  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
-  for (let i = n - 1; i >= 0; i--)
-    for (let j = m - 1; j >= 0; j--)
-      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-  const segs = [];
-  const push = (type, text) => {
-    const last = segs[segs.length - 1];
-    if (last && last.type === type) last.text += text; else segs.push({ type, text });
-  };
-  let i = 0, j = 0;
-  while (i < n && j < m) {
-    if (A[i] === B[j]) { push('same', A[i]); i++; j++; }
-    else if (dp[i + 1][j] >= dp[i][j + 1]) { push('del', A[i]); i++; }
-    else { push('ins', B[j]); j++; }
-  }
-  while (i < n) { push('del', A[i]); i++; }
-  while (j < m) { push('ins', B[j]); j++; }
-  return segs;
-}
-
-// A word-level diff is only readable when the revision still resembles the
-// original. Heavy rewrites shred into alternating fragments ("She screameddid
-// atnot Aldous,scream furious,"), so those fall back to clean Before/After blocks.
-function wordDiff(a, b) {
-  const segs = diffSegments(a, b);
-  const words = (s) => (s.trim() ? s.trim().split(/\s+/).length : 0);
-  const kept = segs.filter((s) => s.type === 'same').reduce((t, s) => t + words(s.text), 0);
-  const longest = Math.max(words(a), words(b)) || 1;
-  const changes = segs.filter((s) => s.type !== 'same' && s.text.trim()).length;
-
-  if (kept / longest < 0.35 || changes > 14) {
-    return `<div class="diffblock"><span class="dlabel">Before</span><del>${esc(a.trim())}</del></div>
-            <div class="diffblock"><span class="dlabel">After</span><ins>${esc(b.trim())}</ins></div>`;
-  }
-  return segs.map((s) => {
-    const t = esc(s.text);
-    if (s.type === 'same' || !s.text.trim()) return t;
-    return s.type === 'del' ? `<del>${t}</del>` : `<ins>${t}</ins>`;
-  }).join('');
-}
-
 // ---------- notes composer ----------
 const NOTE_CHIPS = ['Tighten — cut 30%','Raise the tension','More dialogue','Deepen the POV','Show, don\'t tell','Slow it down','Darker tone','Simpler prose','Add sensory detail','Cut the exposition'];
 
@@ -2375,49 +2506,193 @@ function runRevise() {
 // ============================================================
 //  BIBLE / CARDS / EXPORT
 // ============================================================
+async function runCritique() {
+  const e = $('editor');
+  const start = e.selectionStart;
+  const end = e.selectionEnd;
+  const selection = e.value.slice(start, end);
+  if (!selection.trim()) return toast('Select a passage to critique first.', 'err');
+  const ch = currentChapter();
+  if (!ch) return;
+  const btn = $('critiqueBtn');
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span> Critiquing…';
+  try {
+    const data = await api('/write/critique', {
+      method: 'POST',
+      body: {
+        model: state.model,
+        meta: state.book.meta,
+        bible: state.book.bible,
+        chapter: { title: ch.title, summary: ch.summary },
+        priorText: e.value.slice(0, start),
+        followingText: e.value.slice(end),
+        selection,
+      },
+    });
+    const box = $('critiqueBody');
+    box.replaceChildren();
+    const strength = document.createElement('p');
+    strength.className = 'critique-strength';
+    strength.textContent = '✓ ' + data.strengths;
+    box.append(strength);
+
+    for (const note of data.notes) {
+      const card = document.createElement('div');
+      card.className = 'critique-card';
+      const cat = document.createElement('small');
+      cat.textContent = note.category;
+      const issue = document.createElement('p');
+      issue.textContent = note.issue;
+      const send = document.createElement('button');
+      send.type = 'button';
+      send.className = 'btn ghost sm';
+      send.textContent = 'Send to revise notes →';
+      send.onclick = () => {
+        e.focus();
+        e.setSelectionRange(start, end);
+        openComposer('new');
+        $('nc-notes').value = note.directive;
+      };
+      card.append(cat, issue, send);
+      box.append(card);
+    }
+    if (data.notes.length > 1) {
+      const allBtn = document.createElement('button');
+      allBtn.type = 'button';
+      allBtn.className = 'btn notes sm block';
+      allBtn.textContent = 'Send all critique notes to revise →';
+      allBtn.onclick = () => {
+        e.focus();
+        e.setSelectionRange(start, end);
+        openComposer('new');
+        $('nc-notes').value = data.notes.map((n) => `• ${n.directive}`).join('\n');
+      };
+      box.append(allBtn);
+    }
+    $('critiqueBox').hidden = false;
+  } catch (err) {
+    toast(friendlyError(err).html.replace(/<[^>]+>/g, ''), 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+}
+
+async function generateChapterBeats() {
+  const ch = currentChapter();
+  if (!ch || !state.book) return;
+  if (!ensureModel('outlineErr', generateChapterBeats, 'plan')) return;
+  const btn = $('genBeatsBtn');
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span> Planning…';
+  try {
+    const chs = chapters();
+    const idx = chs.findIndex((c) => c.id === ch.id);
+    const prevSummary = idx > 0 ? chs[idx - 1].summary || '' : '';
+    const nextTitle = idx >= 0 && idx < chs.length - 1 ? chs[idx + 1].title : '';
+    const data = await api('/plan/chapter-beats', {
+      method: 'POST',
+      body: {
+        model: state.model,
+        meta: state.book.meta,
+        bible: state.book.bible,
+        chapter: { title: ch.title, summary: ch.summary, content: ch.content },
+        previousSummary: prevSummary,
+        nextTitle,
+      },
+    });
+    if (!ch.summary?.trim()) ch.summary = data.summary;
+    ch.beats = data.beats;
+    ch.beatDone = data.beats.map(() => false);
+    $('ed-chapter-summary').textContent = ch.summary || '';
+    renderWriteBeats();
+    saveOutlineDebounced();
+    toast('Chapter beats generated.', 'ok');
+  } catch (err) {
+    toast(friendlyError(err).html.replace(/<[^>]+>/g, ''), 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+}
+
 function wireOutlineFacts() {
-  const run = $('factRun'), preview = $('factPreview'), status = $('factStatus');
+  const run = $('factRun'), stopBtn = $('factStop'), preview = $('factPreview'), itemsBox = $('factItems'), status = $('factStatus');
   let pending;
+  let ctl = null;
   $('factSource').onchange = () => { pending = null; preview.hidden = true; status.textContent = ''; };
+  stopBtn.onclick = () => ctl?.abort();
   run.onclick = async () => {
     const book = state.book;
     const limits = budget(state.settings, 'review', state.model);
     const size = Math.min(state.settings.chunkTokens || 3000, limits.context - limits.output - 1200);
     pending = null;
     preview.hidden = true;
+    ctl = new AbortController();
     run.disabled = $('factSource').disabled = true;
+    stopBtn.hidden = false;
     try {
       if (!limits.model || size < 128) throw new Error('Choose a review model and leave room in its context for a chapter section.');
-      const result = structuredClone(book.bible);
-      const before = JSON.stringify(result);
-      const lines = [];
-      for (const ch of book.outline.chapters) {
+      const mode = $('factSource').value;
+      const targetChapters = mode === 'current'
+        ? book.outline.chapters.filter((c) => c.id === state.chapterId)
+        : book.outline.chapters;
+      const candidates = [];
+      for (const ch of targetChapters) {
         const record = book.review?.memory?.[ch.id];
         const summary = record?.done === record?.total && record?.source === fingerprint(ch.content) ? record?.facts?.summary : '';
-        const source = $('factSource').value === 'chapters' ? ch.content : summary || ch.summary || '';
-        for (const {start, end} of sections(source, size)) {
+        const source = mode === 'summaries' ? (summary || ch.summary || '') : ch.content;
+        for (const { start, end } of sections(source, size)) {
+          ctl.signal.throwIfAborted();
           status.textContent = 'Reading ' + ch.title + '…';
-          const facts = await api('/review/outline-facts', {method:'POST', body:{
-            model:limits.model, context:ch.title, passage:source.slice(start,end)
-          }});
+          const facts = await api('/review/outline-facts', {
+            method: 'POST', signal: ctl.signal,
+            body: { model: limits.model, context: ch.title, passage: source.slice(start, end) },
+          });
           if (state.book !== book) return;
-          lines.push(...mergeOutlineFacts(result, facts, ch.title));
+          const trial = structuredClone(book.bible);
+          const added = mergeOutlineFacts(trial, facts, ch.title);
+          if (added.length) candidates.push({ chTitle: ch.title, facts, labels: added, included: true });
         }
       }
-      if (JSON.stringify(result) === before || !lines.length) { status.textContent = 'No new details found in this source.'; return; }
-      pending = { book, result, before };
-      preview.querySelector('pre').textContent = lines.join('\n');
+      if (!candidates.length) { status.textContent = 'No new details found in this source.'; return; }
+      pending = { book, candidates, before: JSON.stringify(book.bible) };
+      itemsBox.replaceChildren();
+      for (const cand of candidates) {
+        const row = document.createElement('label');
+        row.className = 'fact-item';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = true;
+        chk.onchange = () => { cand.included = chk.checked; };
+        const span = document.createElement('span');
+        span.textContent = `${cand.chTitle}: ${cand.labels.join(' · ')}`;
+        row.append(chk, span);
+        itemsBox.append(row);
+      }
       preview.hidden = false; preview.open = true;
-      status.textContent = 'Review the additions below.';
-    } catch (e) { status.textContent = e.message; }
-    finally { run.disabled = $('factSource').disabled = false; }
+      status.textContent = 'Select the additions to apply below.';
+    } catch (e) {
+      status.textContent = ctl.signal.aborted ? 'Stopped.' : e.message;
+    } finally {
+      ctl = null;
+      stopBtn.hidden = true;
+      run.disabled = $('factSource').disabled = false;
+    }
   };
   $('factApply').onclick = async () => {
     if (!pending || pending.book !== state.book || JSON.stringify(state.book.bible) !== pending.before) {
       preview.hidden = true; status.textContent = 'Generate updates for the current story bible.'; return;
     }
-    const {book,result} = pending;
-    await api('/books/' + book.meta.id + '/bible', {method:'PUT',body:result});
+    const { book, candidates } = pending;
+    const result = structuredClone(book.bible);
+    for (const cand of candidates) {
+      if (cand.included) mergeOutlineFacts(result, cand.facts, cand.chTitle);
+    }
+    await api('/books/' + book.meta.id + '/bible', { method: 'PUT', body: result });
     book.bible = result; preview.hidden = true; pending = null;
     status.textContent = 'Story bible updated.'; renderContext();
   };
@@ -2522,8 +2797,19 @@ function wire() {
       if (window.matchMedia('(max-width: 900px)').matches) {
         if (!document.querySelector('.aipanel').classList.contains('open')) $('aiFab').click();
       }
+      switchAiTab('compose');
+      let selStart = part.start;
+      let selEnd = part.end;
+      if (part.quote) {
+        const slice = editor.value.slice(part.start, part.end);
+        const rel = slice.toLowerCase().indexOf(part.quote.trim().toLowerCase());
+        if (rel >= 0) {
+          selStart = part.start + rel;
+          selEnd = selStart + part.quote.trim().length;
+        }
+      }
       editor.focus();
-      editor.setSelectionRange(part.start, part.end);
+      editor.setSelectionRange(selStart, selEnd);
       openComposer('new');
       $('nc-notes').value = part.notes;
     },
@@ -2534,9 +2820,17 @@ function wire() {
     toast('Saved to disk.', 'ok');
   };
   document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+      if (state.view === 'write') { e.preventDefault(); toggleFocusMode(); }
+      return;
+    }
+    if (e.key === 'Escape' && state.focusMode) {
+      toggleFocusMode(false);
+      return;
+    }
     if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return;
     e.preventDefault();
-    if (!$('settingsModal').hidden) $('setSave').click();
+    if ($('settingsModal').open) $('setSave').click();
     else if (state.book && !document.querySelector('dialog[open]')) $('saveBook').click();
   });
   for (const event of ['select', 'keyup', 'input', 'mouseup']) {
@@ -2627,7 +2921,9 @@ function wire() {
     renderEngine({ refresh: false });
     toast('Removed.', 'ok');
   };
-  $('settingsModal').onclick = (e) => { if (e.target.id === 'settingsModal') closeSettings(); };
+  $('settingsModal').addEventListener('close', () => {
+    document.documentElement.dataset.theme = state.settings?.appearance?.theme || 'inkwell';
+  });
   // live-preview every slider as it moves
   for (const [input, output, group, key, fmt] of SET_FIELDS) {
     $(input).addEventListener('input', (e) => {
@@ -2641,11 +2937,6 @@ function wire() {
     });
   }
   $('set-spell').addEventListener('change', (e) => ($('editor').spellcheck = e.target.checked));
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (!$('settingsModal').hidden) closeSettings();
-    if (!$('refineModal').hidden) closeRefine();
-  });
 
   // library + sidebar
   const openHandler = async (e) => {
@@ -2751,15 +3042,51 @@ function wire() {
   $('refineNotes').addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runRefine(); }
   });
-  $('refineModal').onclick = (e) => { if (e.target.id === 'refineModal') closeRefine(); };
   initDrag();
   const nodeOpen = (e) => {
+    if (e.target.closest('[data-list-ctl]')) return;
     const n = e.target.closest('[data-node]');
     if (!n) return;
     state.chapterId = n.dataset.node;
     renderChapterRail(); go('write');
   };
-  $('listWrap').onclick = nodeOpen;
+  $('listWrap').addEventListener('change', async (e) => {
+    const pick = e.target.closest('[data-act-pick]');
+    if (!pick) return;
+    const ch = chapters().find((c) => c.id === pick.dataset.actPick);
+    if (!ch) return;
+    ch.actId = pick.value;
+    await api(`/books/${state.book.meta.id}/outline`, {
+      method: 'PUT', body: { acts: acts(), chapters: chapters().map(stripContent) },
+    });
+    renderOutline();
+  });
+  $('listWrap').addEventListener('click', async (e) => {
+    const up = e.target.closest('[data-move-up]');
+    const dn = e.target.closest('[data-move-dn]');
+    const del = e.target.closest('[data-del-ch]');
+    if (!up && !dn && !del) return nodeOpen(e);
+    e.stopPropagation();
+    const list = chapters();
+    if (up || dn) {
+      const id = (up || dn).dataset[up ? 'moveUp' : 'moveDn'];
+      const idx = list.findIndex((c) => c.id === id);
+      const swap = up ? idx - 1 : idx + 1;
+      if (idx < 0 || swap < 0 || swap >= list.length) return;
+      [list[idx], list[swap]] = [list[swap], list[idx]];
+    } else if (del) {
+      const id = del.dataset.delCh;
+      const ch = list.find((c) => c.id === id);
+      if (!ch || !confirm(`Delete "${ch.title || 'Untitled'}" from this book?`)) return;
+      state.book.outline.chapters = list.filter((c) => c.id !== id);
+      if (state.chapterId === id) state.chapterId = chapters()[0]?.id || null;
+    }
+    await api(`/books/${state.book.meta.id}/outline`, {
+      method: 'PUT', body: { acts: acts(), chapters: chapters().map(stripContent) },
+    });
+    renderChapterRail();
+    renderOutline();
+  });
   $('cardGrid').onclick = nodeOpen;
 
   // interview
@@ -2817,6 +3144,54 @@ function wire() {
   $('sug-reject').onclick = closeSuggestion;
   $('sug-close').onclick = () => { currentAbort?.abort(); closeSuggestion(); };
   $('sug-retry').onclick = () => { const a = state.lastSuggestion?.action; if (a) runAI(a); };
+
+  // Write Studio rail tabs, Critique, Beats, Bible, Focus, Undo
+  $('aiTabs').onclick = (e) => {
+    const tab = e.target.closest('[data-aitab]');
+    if (tab) switchAiTab(tab.dataset.aitab);
+  };
+  $('dirChips').onclick = (e) => {
+    const chip = e.target.closest('[data-dir]');
+    if (!chip) return;
+    $('ai-instruction').value = chip.dataset.dir;
+    $('ai-instruction').focus();
+  };
+  $('critiqueBtn').onclick = runCritique;
+  $('critiqueClose').onclick = () => ($('critiqueBox').hidden = true);
+  $('ed-chapter-status').onchange = () => {
+    const ch = currentChapter();
+    if (!ch) return;
+    ch.status = $('ed-chapter-status').value;
+    saveOutlineDebounced();
+  };
+  $('ed-chapter-summary-edit').oninput = () => {
+    const ch = currentChapter();
+    if (!ch) return;
+    ch.summary = $('ed-chapter-summary-edit').value;
+    $('ed-chapter-summary').textContent = ch.summary;
+    saveOutlineDebounced();
+  };
+  $('ed-add-beat-btn').onclick = () => {
+    const ch = currentChapter();
+    const val = $('ed-add-beat').value.trim();
+    if (!ch || !val) return;
+    ch.beats ||= [];
+    ch.beatDone ||= [];
+    ch.beats.push(val);
+    ch.beatDone.push(false);
+    $('ed-add-beat').value = '';
+    renderWriteBeats();
+    saveOutlineDebounced();
+  };
+  $('ed-add-beat').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); $('ed-add-beat-btn').click(); }
+  });
+  $('genBeatsBtn').onclick = generateChapterBeats;
+  $('writeBibleSearch').oninput = renderWriteBible;
+  $('writeOpenBibleBtn').onclick = () => go('bible');
+  $('focusBtn').onclick = () => toggleFocusMode(true);
+  $('exitFocusBtn').onclick = () => toggleFocusMode(false);
+  $('undoAiBtn').onclick = undoLastAi;
 
   // bible
   $('view-bible').addEventListener('click', (e) => {
