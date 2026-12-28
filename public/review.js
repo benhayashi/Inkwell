@@ -20,35 +20,20 @@ import {
   synthesizeRevisionPlan,
 } from './editorial.js';
 import { budget, estimatedTokens } from './budget.js';
+import { CHUNKING_MODES, grainLimitFor, semanticSections } from './chunker.js';
 import { localModel } from './manuscript.js';
 
 const $ = id => document.getElementById(id);
 
-// Respect paragraph breaks, then word boundaries. Offsets map directly to the
-// editor selection so the author can inspect the evidence before rewriting.
-export function sections(text, limit) {
-  const result = [];
-  let start = 0;
-  while (start < text.length) {
-    let end = Math.min(text.length, start + limit * 4);
-    while (estimatedTokens(text.slice(start, end)) > limit) {
-      end = start + Math.floor((end - start) * 0.85);
-    }
-    if (end < text.length) {
-      const paragraph = text.lastIndexOf('\n', end - 1);
-      const cut = paragraph > start + (end - start) / 2 ? paragraph : text.lastIndexOf(' ', end - 1);
-      if (cut > start + (end - start) / 2) end = cut + 1;
-      if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
-    }
-    if (end <= start) throw new Error('Review context is too small.');
-    if (text.slice(start, end).trim()) result.push({ start, end });
-    start = end;
-  }
-  return result;
+// Respect scene breaks, dialogue volleys, paragraph breaks, then word boundaries.
+// Offsets map directly to the editor selection so the author can inspect evidence before rewriting.
+export function sections(text, limit, opts) {
+  return semanticSections(text, limit, opts);
 }
 
-// Include every chapter in a bounded outline, even when the novel is longer
-// than the window. Favor the nearby transition and recent observed events.
+// Keep static book-level prefix first (brief, story bible, outline, memory ledger)
+// so Ollama / llama.cpp reuses the prompt KV cache across sequential sections,
+// and append dynamic section state at the end right above the manuscript passage.
 export function storyContext(book, reports, position, tokens) {
   const all = book.outline.chapters;
   const review = book.review;
@@ -57,21 +42,20 @@ export function storyContext(book, reports, position, tokens) {
   const limit = Math.max(128, tokens * (ledger ? 0.85 : 2));
   const max = Math.max(12, Math.floor(limit * 0.3 / all.length));
   const outline = all.map((ch, i) => (i + 1) + ' ' + ch.title + ' ' + (ch.summary || ''));
-  // Retain a small chronological index as well as the detailed previous scene.
   const events = reports.map(r => r.recap || r.summary || '').filter(Boolean);
   const allowance = Math.max(8, Math.floor(limit * 0.15 / Math.max(events.length, 1)));
   const index = events.map(line => line.slice(0, allowance)).join(' · ').slice(0, limit * 0.2);
   const memory = JSON.stringify(book.bible || {});
   return [
-    ledger,
-    'Reviewing ' + (position + 1) + ' · ' + title.slice(0, 140),
     'Editorial brief: ' + (review.brief || 'Check pacing, continuity and scene transitions.').slice(0, limit * 0.15),
     'Story bible: ' + memory.slice(0, limit * 0.15),
     'Planned outline: ' + outline.map(line => line.slice(0, max)).join('\n').slice(0, limit * 0.35),
+    ledger,
     'Earlier sections: ' + index,
     'Most recent event: ' + (events.at(-1) || '').slice(0, limit * 0.12),
+    'Reviewing ' + (position + 1) + ' · ' + title.slice(0, 140),
     'Next chapter: ' + (outline[position + 1] || 'End of manuscript').slice(0, limit * 0.08),
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 }
 
 export function setupReview({ state, api, flush, edit, toast, onTask }) {
@@ -88,6 +72,9 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
   const brief = $('reviewBrief');
   const count = $('reviewSize');
   const scope = $('reviewScope');
+  const chunkModeEl = $('reviewChunkMode');
+  const batchLensesEl = $('reviewBatchLenses');
+  const targetedBox = $('reviewTargeted');
   const notes = $('revisionBrief');
   const batch = $('revisionList');
   const memory = $('memoryList');
@@ -103,9 +90,16 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
     return [...document.querySelectorAll('#reviewLenses input:checked')].map(el => el.value);
   }
 
-  function chunks(ch) {
+  function activeChunkMode() {
+    return chunkModeEl?.value || state.book?.review?.chunkMode || 'adaptive';
+  }
+
+  function chunks(ch, stage = 'scene-lens') {
     const b = limits();
-    return sections(ch.content || '', sectionLimit(b));
+    const avail = Math.max(128, Math.floor((b.context - b.output - 1024) * 0.55));
+    const mode = activeChunkMode();
+    const lim = grainLimitFor(sectionLimit(b), avail, stage, mode);
+    return sections(ch.content || '', lim, { mode: mode === 'scene' ? 'scene' : 'fixed' });
   }
 
   function sectionLimit(b) {
@@ -254,13 +248,23 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
     const b = limits();
     const all = state.book.outline.chapters;
     const selected = all.filter(ch => !scope.value || ch.id === scope.value);
+    const mode = activeChunkMode();
+    const avail = Math.max(128, Math.floor((b.context - b.output - 1024) * 0.55));
+    const baseLim = sectionLimit(b);
+    const macroLim = grainLimitFor(baseLim, avail, 'macro-lens', mode);
+    const microLim = grainLimitFor(baseLim, avail, 'micro-lens', mode);
     const n = selected.reduce((sum, ch) => sum + chunks(ch).length, 0);
     const lenses = selectedLenses();
     const thinkText = b.thinking === 'auto' ? 'auto (off for memory)' : b.thinking;
+    const grainText = mode === 'adaptive'
+      ? `adaptive grain (macro ${macroLim} / craft ${microLim} tok)`
+      : mode === 'cross-chapter'
+        ? `cross-chapter stream (${baseLim} tok)`
+        : `${mode} (${macroLim} tok)`;
+    const batchText = (batchLensesEl ? batchLensesEl.checked : state.book.review?.batchLenses !== false) ? ' · batched lenses' : '';
     $('reviewEstimate').textContent = (b.model || 'Choose an Ollama model') + ' · ' +
-      n + (n === 1 ? ' section' : ' sections') + ' · up to ' +
-      sectionLimit(b) +
-      ' input tokens per section · ' + b.output + ' response tokens · thinking: ' + thinkText;
+      n + (n === 1 ? ' base section' : ' base sections') + ' · ' + grainText + batchText +
+      ' · ' + b.output + ' response tokens · thinking: ' + thinkText;
     start.disabled = !n || !localModel(b.model) || !!operation || !lenses.length;
     summarize.disabled = !localModel(b.model) || !all.some(ch => ch.content.trim()) || !!operation;
 
@@ -273,12 +277,15 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
     }
 
     const r = refine();
-    const size = revisionSize(r, sectionLimit(b));
-    const calls = selected.reduce((sum, ch) => sum + sections(ch.content, size).length, 0);
+    const effectiveBase = mode === 'adaptive' || mode === 'fine' ? Math.min(baseLim, 1050) : baseLim;
+    const size = revisionSize(r, effectiveBase);
+    const calls = selected.reduce((sum, ch) => sum + sections(ch.content, size, { mode: mode === 'scene' ? 'scene' : 'fixed' }).length, 0);
     const hasApprovedPlan = (state.book.review?.plan?.directives || []).some(d => d.approved !== false && !d.completed && (d.directive || '').trim());
     const refineThink = r.thinking === 'auto' ? 'auto (low)' : r.thinking;
-    $('revisionEstimate').textContent = (r.model || 'Choose a rewrite model') + ' · ' + calls +
-      ' sequential calls after memory · up to ' + size + ' input tokens each · ' +
+    const targetedOn = (targetedBox ? targetedBox.checked : state.book.review?.targetedRewrite !== false) && !notes.value.trim();
+    const targetNote = targetedOn ? 'targeted sections only (clean sections skipped)' : `up to ${calls} sequential calls`;
+    $('revisionEstimate').textContent = (r.model || 'Choose a rewrite model') + ' · ' + targetNote +
+      ' · up to ' + size + ' input tokens each · ' +
       r.output + ' response tokens · thinking: ' + refineThink + '. Check the saved preview and apply by chapter.';
     revise.disabled = !n || !localModel(r.model) || !!operation || (!notes.value.trim() && !hasApprovedPlan);
     updateStepper();
@@ -293,6 +300,14 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
     brief.value = data.brief || '';
     notes.value = data.revisionBrief || '';
     if (autoCleanBox) autoCleanBox.checked = data.autoClean !== false;
+    if (batchLensesEl) batchLensesEl.checked = data.batchLenses !== false;
+    if (targetedBox) targetedBox.checked = data.targetedRewrite !== false;
+    if (chunkModeEl) {
+      if (!chunkModeEl.options.length) {
+        for (const opt of CHUNKING_MODES) chunkModeEl.add(new Option(opt.label, opt.id));
+      }
+      chunkModeEl.value = CHUNKING_MODES.some(m => m.id === data.chunkMode) ? data.chunkMode : 'adaptive';
+    }
     $('rewritePanel').open = !!notes.value || !!(data.plan?.directives?.length) || !!(data.batch?.chapters && Object.keys(data.batch.chapters).length);
     count.value = data.size || state.settings.chunkTokens || 3000;
     scope.replaceChildren(new Option('Entire manuscript', ''));
@@ -605,6 +620,27 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
       save(state.book).catch(() => {});
     };
   }
+  if (chunkModeEl) {
+    chunkModeEl.onchange = () => {
+      state.book.review.chunkMode = chunkModeEl.value;
+      statusLine();
+      save(state.book).catch(() => {});
+    };
+  }
+  if (batchLensesEl) {
+    batchLensesEl.onchange = () => {
+      state.book.review.batchLenses = batchLensesEl.checked;
+      statusLine();
+      save(state.book).catch(() => {});
+    };
+  }
+  if (targetedBox) {
+    targetedBox.onchange = () => {
+      state.book.review.targetedRewrite = targetedBox.checked;
+      statusLine();
+      save(state.book).catch(() => {});
+    };
+  }
   scope.onchange = () => { state.book.review.scope = scope.value; statusLine(); results(); };
   $('reviewLenses')?.addEventListener('change', statusLine);
   $('saveReview').onclick = async () => { await save(); toast('Review saved.', 'ok'); };
@@ -676,6 +712,7 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
       // so revising Chapter 2 never loops back to re-summarize Chapter 1.
       await buildMemory({
         ...helpers,
+        chunks: (ch) => chunks(ch, 'memory'),
         onlyMissing: mode !== 'memory',
         scope: mode === 'memory' ? '' : activeScope,
       });
@@ -688,6 +725,8 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
       }
       if (mode === 'revise') {
         const verify = $('reviewVerify')?.checked ?? false;
+        const chunkMode = activeChunkMode();
+        const targeted = targetedBox ? targetedBox.checked : data.targetedRewrite !== false;
         const ready = await prepareRevisions({
           ...helpers,
           b: refine(),
@@ -697,6 +736,8 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
           basis: outlineKey,
           verify,
           verifyBudget: b,
+          chunkMode,
+          targeted,
         });
         doneMessage = ready ? 'Revision markups ready to inspect and apply.' : 'Kept the existing preview.';
         status.textContent = doneMessage;
@@ -716,6 +757,9 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
           lenses: specialistLenses,
           scope: activeScope,
           basis: outlineKey,
+          chunkMode: activeChunkMode(),
+          batchLenses: batchLensesEl ? batchLensesEl.checked : data.batchLenses !== false,
+          baseLimit: sectionLimit(b),
           contextFor: (idx, prevParts) => clip(storyContext(book, prevParts, idx, available), available),
         });
       }

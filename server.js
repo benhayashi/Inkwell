@@ -1,8 +1,8 @@
 import { editorialMessages, memoryResult, memorySchema, outlineSchema } from './lib/editor.js';
 import {
-  reviewSectionSchema, agentPassSchema, revisionPlanSchema, revisionPlanSchemaFor, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema, bibleEditSchema,
-  agentPassMessages, revisionPlanMessages, verifyRevisionMessages, critiquePassageMessages, chapterBeatsMessages, bibleEditMessages,
-  validateAgentPass, validateRevisionPlan, validateVerification, validateCritique, validateChapterBeats, validateBibleEdit,
+  reviewSectionSchema, agentPassSchema, multiLensPassSchema, revisionPlanSchema, revisionPlanSchemaFor, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema, bibleEditSchema, nextDirectionsSchema, chapterSplitSchema,
+  agentPassMessages, multiLensPassMessages, revisionPlanMessages, verifyRevisionMessages, critiquePassageMessages, chapterBeatsMessages, bibleEditMessages, nextDirectionsMessages, chapterSplitMessages,
+  validateAgentPass, validateMultiLensPass, validateRevisionPlan, validateVerification, validateCritique, validateChapterBeats, validateBibleEdit, validateNextDirections, validateChapterSplit,
 } from './lib/agents.js';
 import { budget, estimatedTokens } from './public/budget.js';
 import { sections as splitSections } from './public/review.js';
@@ -394,6 +394,29 @@ app.post('/api/review/agent-pass', asyncH(async (req, res) => {
   res.json(validateAgentPass(parseJsonLoose(answer), lens));
 }));
 
+app.post('/api/review/agent-batch', asyncH(async (req, res) => {
+  const { model, lenses, context, passage } = req.body || {};
+  if (!localModel(model)) return res.status(400).json({ error: 'Select a local Ollama model for the editorial desk.' });
+  const settings = await store.getSettings();
+  const limits = budget(settings, 'review', model);
+  const messages = multiLensPassMessages({ lenses, context, passage });
+  const size = estimatedTokens(messages.map(m => m.content).join('\n'));
+  if (size + 512 + limits.output > limits.context) {
+    return res.status(400).json({ error: 'Reduce section size or increase context for review.' });
+  }
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  const answer = await runEditorialCall(settings, 'review', {
+    model: limits.model,
+    messages,
+    format: multiLensPassSchema,
+    signal: controller.signal,
+    options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.2 },
+    preferLowThink: true,
+  });
+  res.json(validateMultiLensPass(parseJsonLoose(answer), lenses));
+}));
+
 app.post('/api/review/plan-revisions', asyncH(async (req, res) => {
   const { model, brief, findings, chapters, maxDirectives, mode } = req.body || {};
   if (!localModel(model)) return res.status(400).json({ error: 'Select a local Ollama model to synthesize the revision plan.' });
@@ -486,6 +509,61 @@ app.post('/api/write/critique', asyncH(async (req, res) => {
     options: { ...await planOptions(), temperature: 0.25, num_predict: 1536 },
   });
   res.json(validateCritique(parseJsonLoose(answer)));
+}));
+
+app.post('/api/write/directions', asyncH(async (req, res) => {
+  const { model, meta, bible, chapter, priorText, memoryDigest } = req.body || {};
+  const settings = await store.getSettings();
+  const limits = budget(settings, 'review', model);
+  const messages = nextDirectionsMessages({ meta, bible, chapter, priorText, memoryDigest });
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  let answer;
+  if (isCloudModel(limits.model)) {
+    answer = await (await P(req, model)).chatOnce({
+      model, messages, format: 'json', signal: controller.signal,
+      options: { ...await planOptions(), temperature: 0.65, num_predict: 1024 },
+    });
+  } else {
+    answer = await runEditorialCall(settings, 'review', {
+      model: limits.model,
+      messages,
+      format: nextDirectionsSchema,
+      signal: controller.signal,
+      options: { num_ctx: limits.context, num_predict: Math.min(limits.output, 1024), temperature: 0.65 },
+      preferNoThink: true,
+    });
+  }
+  res.json(validateNextDirections(parseJsonLoose(answer)));
+}));
+
+app.post('/api/plan/split-chapter', asyncH(async (req, res) => {
+  const { model, meta, chapter, blocks, targetParts } = req.body || {};
+  if (!Array.isArray(blocks) || blocks.length < 2) {
+    return res.status(400).json({ error: 'At least two chapter blocks are required to propose split points.' });
+  }
+  const settings = await store.getSettings();
+  const limits = budget(settings, 'review', model);
+  const messages = chapterSplitMessages({ meta, chapter, blocks, targetParts });
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  let answer;
+  if (isCloudModel(limits.model)) {
+    answer = await (await P(req, model)).chatOnce({
+      model, messages, format: 'json', signal: controller.signal,
+      options: { ...await planOptions(), temperature: 0.25, num_predict: 2048 },
+    });
+  } else {
+    answer = await runEditorialCall(settings, 'review', {
+      model: limits.model,
+      messages,
+      format: chapterSplitSchema,
+      signal: controller.signal,
+      options: { num_ctx: limits.context, num_predict: Math.min(limits.output, 2048), temperature: 0.25 },
+      preferNoThink: true,
+    });
+  }
+  res.json(validateChapterSplit(parseJsonLoose(answer), blocks.length));
 }));
 
 app.post('/api/plan/chapter-beats', asyncH(async (req, res) => {
@@ -903,10 +981,17 @@ app.post('/api/summary', asyncH(async (req, res) => {
 // ---- Writing (streaming) ----
 // Assembles the 3-layer context, streams Ollama's NDJSON straight to the browser.
 app.post('/api/write', asyncH(async (req, res) => {
-  const { model, meta, bible, chapter, priorText, followingText, selection, instruction, action, notes, previousAttempt } = req.body || {};
+  const { model, meta, bible, chapter, priorText, followingText, selection, instruction, action, notes, previousAttempt, memoryDigest, pinnedEntities } = req.body || {};
   // Generation + context knobs come from settings.json unless the client overrides.
   const settings = await store.getSettings();
-  const options = { ...settings.generation, ...(req.body.options || {}) };
+  const writeTask = taskFor('/api/write', action);
+  const taskDefaults = budget(settings, writeTask, model);
+  const options = {
+    ...settings.generation,
+    num_ctx: taskDefaults.context,
+    num_predict: taskDefaults.output,
+    ...(req.body.options || {}),
+  };
   const ctx = { ...settings.context, ...(req.body.ctx || {}) };
   const messages = [
     { role: 'system', content: systemPrompt(meta, bible || {}) },
@@ -914,6 +999,7 @@ app.post('/api/write', asyncH(async (req, res) => {
       meta, bible: bible || {}, chapter, priorText, followingText, selection, instruction, action,
       notes, previousAttempt,
       localWords: ctx.localWords, includeBible: ctx.includeBible, includeSummary: ctx.includeSummary,
+      memoryDigest, pinnedEntities,
     }),
   ];
   const body = await (await P(req, model)).chatStream({ model, messages, options });

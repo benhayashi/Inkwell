@@ -1,4 +1,5 @@
 import { mergeOutlineFacts } from './outline-facts.js';
+import { detectActiveEntities, isSceneBreakLine, splitIntoSceneBlocks } from './chunker.js';
 import { wordDiff } from './diff.js';
 import { fingerprint } from './editorial.js';
 import { setupProfiles } from './profiles.js';
@@ -1146,6 +1147,7 @@ function renderList() {
       <div class="lrow-actions" data-list-ctl>
         <select data-act-pick="${c.id}" aria-label="Act for ${esc(c.title || 'chapter')}">${actOpts}</select>
         <button type="button" class="iconbtn sm" data-review-ch="${c.id}" title="Review chapter in Editorial Desk" aria-label="Review chapter in Editorial Desk">🔍</button>
+        ${wc(c.content) >= 500 ? `<button type="button" class="iconbtn sm" data-split-ch="${c.id}" title="Split or merge chapter" aria-label="Split or merge chapter">✂</button>` : ''}
         <button type="button" class="iconbtn sm" data-move-up="${c.id}" title="Move up" aria-label="Move chapter up" ${i === 0 ? 'disabled' : ''}>↑</button>
         <button type="button" class="iconbtn sm" data-move-dn="${c.id}" title="Move down" aria-label="Move chapter down" ${i === chs.length - 1 ? 'disabled' : ''}>↓</button>
         <button type="button" class="iconbtn sm" data-del-ch="${c.id}" title="Delete chapter" aria-label="Delete chapter">✕</button>
@@ -2080,21 +2082,84 @@ function renderWriteBeats() {
   });
 }
 
+function toggleEntityPin(name) {
+  const ch = currentChapter();
+  if (!ch || !name) return;
+  ch.pinnedEntities ||= [];
+  const key = name.trim().toLowerCase();
+  const idx = ch.pinnedEntities.findIndex((x) => x.trim().toLowerCase() === key);
+  if (idx >= 0) ch.pinnedEntities.splice(idx, 1);
+  else ch.pinnedEntities.push(name.trim());
+  if (!ch.pinnedEntities.length) delete ch.pinnedEntities;
+  renderWriteBible();
+  saveOutlineDebounced();
+}
+
 function renderWriteBible() {
   const box = $('writeBibleList');
+  const radarBox = $('activeSceneBox');
   if (!box || !state.book) return;
+  const ch = currentChapter();
+  const localText = ch ? ($('editor')?.value || ch.content || '').slice(-3000) : '';
+  const radar = ch ? detectActiveEntities(state.book, ch, localText) : null;
+  const activeNames = new Set([
+    ...(radar?.activeCharacters || []).map((c) => (c.name || '').trim().toLowerCase()),
+    ...(radar?.activeLocations || []).map((l) => (l.name || '').trim().toLowerCase()),
+  ]);
+  const pinnedNames = new Set((ch?.pinnedEntities || []).map((s) => s.trim().toLowerCase()));
+
+  if (radarBox) {
+    radarBox.replaceChildren();
+    if (ch && radar && (radar.activeCharacters.length || radar.activeLocations.length || radar.memoryFacts)) {
+      const label = document.createElement('span');
+      label.className = 'side-label';
+      label.textContent = 'Active in this chapter';
+      radarBox.append(label);
+      const chips = document.createElement('div');
+      chips.className = 'pin-list';
+      for (const c of radar.activeCharacters) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pin-chip' + (c.pinned ? ' pinned' : '');
+        btn.title = c.pinned ? 'Unpin from AI context' : 'Pin into AI context';
+        btn.textContent = (c.pinned ? '📌 ' : '') + c.name;
+        btn.onclick = () => toggleEntityPin(c.name);
+        chips.append(btn);
+      }
+      for (const l of radar.activeLocations) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pin-chip' + (l.pinned ? ' pinned' : '');
+        btn.title = l.pinned ? 'Unpin from AI context' : 'Pin into AI context';
+        btn.textContent = (l.pinned ? '📌 ' : '◎ ') + l.name;
+        btn.onclick = () => toggleEntityPin(l.name);
+        chips.append(btn);
+      }
+      if (chips.childNodes.length) radarBox.append(chips);
+      if (radar.memoryFacts?.plot || radar.memoryFacts?.details) {
+        const mem = document.createElement('div');
+        mem.className = 'submeta';
+        mem.textContent = [
+          radar.memoryFacts.plot && `Plot: ${radar.memoryFacts.plot}`,
+          radar.memoryFacts.details && `Props & details: ${radar.memoryFacts.details}`,
+        ].filter(Boolean).join(' · ');
+        radarBox.append(mem);
+      }
+    }
+  }
+
   const q = ($('writeBibleSearch')?.value || '').trim().toLowerCase();
   const b = state.book.bible || {};
   const items = [];
   for (const c of b.characters || []) {
     const body = [c.role, c.description, c.arc, c.look].filter(Boolean).join(' · ');
     if (!q || (c.name || '').toLowerCase().includes(q) || body.toLowerCase().includes(q)) {
-      items.push({ title: c.name || 'Unnamed character', meta: body || 'No details yet.' });
+      items.push({ title: c.name || 'Unnamed character', meta: body || 'No details yet.', pinnable: !!c.name });
     }
   }
   for (const l of b.locations || []) {
     if (!q || (l.name || '').toLowerCase().includes(q) || (l.description || '').toLowerCase().includes(q)) {
-      items.push({ title: l.name || 'Unnamed location', meta: l.description || 'No details yet.' });
+      items.push({ title: l.name || 'Unnamed location', meta: l.description || 'No details yet.', pinnable: !!l.name });
     }
   }
   if (b.tone && (!q || 'tone'.includes(q) || b.tone.toLowerCase().includes(q))) {
@@ -2106,9 +2171,37 @@ function renderWriteBible() {
   if (b.runningSummary && (!q || 'summary story so far'.includes(q) || b.runningSummary.toLowerCase().includes(q))) {
     items.push({ title: 'Story so far', meta: b.runningSummary });
   }
-  box.innerHTML = items.length
-    ? items.map((it) => `<div class="wb-item"><b>${esc(it.title)}</b><span>${esc(it.meta)}</span></div>`).join('')
-    : '<div class="submeta">No matching Story Bible entries.</div>';
+  box.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'submeta';
+    empty.textContent = 'No matching Story Bible entries.';
+    box.append(empty);
+    return;
+  }
+  for (const it of items) {
+    const card = document.createElement('div');
+    card.className = 'wb-item';
+    const head = document.createElement('div');
+    head.className = 'wb-head';
+    const titleEl = document.createElement('b');
+    const isActive = activeNames.has(it.title.trim().toLowerCase());
+    titleEl.textContent = it.title + (isActive ? ' · active' : '');
+    head.append(titleEl);
+    if (it.pinnable && ch) {
+      const pinned = pinnedNames.has(it.title.trim().toLowerCase());
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'pin-chip' + (pinned ? ' pinned' : '');
+      pinBtn.textContent = pinned ? '📌 Pinned' : '📌 Pin';
+      pinBtn.onclick = () => toggleEntityPin(it.title);
+      head.append(pinBtn);
+    }
+    const metaEl = document.createElement('span');
+    metaEl.textContent = it.meta;
+    card.append(head, metaEl);
+    box.append(card);
+  }
 }
 
 function toggleFocusMode(force) {
@@ -2372,12 +2465,15 @@ async function runAI(action) {
   currentAbort = new AbortController();
   let acc = '';
   try {
+    const radar = detectActiveEntities(state.book, ch, selection || editor.value.slice(Math.max(0, editor.value.length - 3000)));
     const r = await fetch('/api/write', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: currentAbort.signal,
       body: JSON.stringify({
         model: state.model, meta: state.book.meta, bible: state.book.bible,
         chapter: { title: ch.title, summary: ch.summary, beats: ch.beats, beatDone: ch.beatDone },
         priorText, followingText, selection, instruction, action, notes, previousAttempt,
+        memoryDigest: radar.memoryDigest,
+        pinnedEntities: ch.pinnedEntities || [],
       }),
     });
     if (!r.ok) throw new Error(await r.text());
@@ -2671,6 +2767,430 @@ async function generateChapterBeats() {
     btn.disabled = false;
     btn.textContent = original;
   }
+}
+
+async function suggestNextDirections() {
+  const ch = currentChapter();
+  if (!ch) return toast(`Add a ${unit('chapter')} first.`, 'err');
+  if (!state.model) return toast('Pick a model in the top bar first.', 'err');
+  const btn = $('suggestDirsBtn');
+  const box = $('directionsBox');
+  const body = $('directionsBody');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span> Thinking…';
+  try {
+    const priorText = $('editor').value;
+    const radar = detectActiveEntities(state.book, ch, priorText.slice(-3000));
+    const res = await api('/write/directions', {
+      method: 'POST',
+      body: {
+        model: state.model,
+        meta: state.book.meta,
+        bible: state.book.bible,
+        chapter: { title: ch.title, summary: ch.summary, beats: ch.beats, beatDone: ch.beatDone },
+        priorText,
+        memoryDigest: radar.memoryDigest,
+      },
+    });
+    body.replaceChildren();
+    for (const d of res.directions || []) {
+      const card = document.createElement('div');
+      card.className = 'critique-card';
+      const label = document.createElement('small');
+      label.textContent = d.label;
+      const angle = document.createElement('p');
+      angle.textContent = d.angle ? `${d.angle} — ${d.direction}` : d.direction;
+      const actions = document.createElement('div');
+      actions.className = 'dir-card-actions';
+      const draftBtn = document.createElement('button');
+      draftBtn.type = 'button';
+      draftBtn.className = 'btn gold-ghost sm';
+      draftBtn.textContent = 'Draft this →';
+      draftBtn.onclick = () => {
+        $('ai-instruction').value = d.direction;
+        box.hidden = true;
+        runAI('continue');
+      };
+      const useBtn = document.createElement('button');
+      useBtn.type = 'button';
+      useBtn.className = 'btn ghost sm';
+      useBtn.textContent = 'Use as note';
+      useBtn.onclick = () => {
+        $('ai-instruction').value = d.direction;
+        $('ai-instruction').focus();
+      };
+      actions.append(draftBtn, useBtn);
+      card.append(label, angle, actions);
+      body.append(card);
+    }
+    box.hidden = false;
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '✦ Suggest 3 next directions';
+  }
+}
+
+let orgPendingSplit = null;
+
+function switchOrgTab(tab) {
+  els('#orgTabs button').forEach((b) => {
+    const on = b.dataset.orgtab === tab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  $('orgPane-split').hidden = tab !== 'split';
+  $('orgPane-merge').hidden = tab !== 'merge';
+  $('orgSplitApply').hidden = tab !== 'split';
+  $('orgMergeApply').hidden = tab !== 'merge';
+}
+
+function renderOrgSplitPreview() {
+  const box = $('orgSplitPreview');
+  box.replaceChildren();
+  const applyBtn = $('orgSplitApply');
+  if (!orgPendingSplit?.parts?.length) {
+    applyBtn.disabled = true;
+    return;
+  }
+  if (orgPendingSplit.rationale) {
+    const note = document.createElement('p');
+    note.className = 'plan-strategy';
+    note.textContent = orgPendingSplit.rationale;
+    box.append(note);
+  }
+  orgPendingSplit.parts.forEach((part, idx) => {
+    const card = document.createElement('div');
+    card.className = 'org-part-card';
+    const meta = document.createElement('div');
+    meta.className = 'wb-head';
+    const b = document.createElement('b');
+    b.textContent = `Part ${idx + 1} · ${nf(wc(part.content))} words`;
+    meta.append(b);
+    const titleLabel = document.createElement('label');
+    titleLabel.textContent = 'Title';
+    const titleInput = document.createElement('input');
+    titleInput.value = part.title;
+    titleInput.oninput = () => { part.title = titleInput.value; };
+    titleLabel.append(titleInput);
+
+    const sumLabel = document.createElement('label');
+    sumLabel.textContent = 'Summary';
+    const sumArea = document.createElement('textarea');
+    sumArea.rows = 2;
+    sumArea.value = part.summary || '';
+    sumArea.oninput = () => { part.summary = sumArea.value; };
+    sumLabel.append(sumArea);
+
+    const beatsLabel = document.createElement('label');
+    beatsLabel.textContent = 'Beats (one per line)';
+    const beatsArea = document.createElement('textarea');
+    beatsArea.rows = 2;
+    beatsArea.value = (part.beats || []).join('\n');
+    beatsArea.oninput = () => { part.beats = beatsArea.value.split('\n').map((s) => s.trim()).filter(Boolean); };
+    beatsLabel.append(beatsArea);
+
+    const snippet = part.content.trim().split(/\s+/).slice(0, 32).join(' ');
+    const prev = document.createElement('p');
+    prev.className = 'org-part-preview';
+    prev.textContent = snippet ? snippet + (wc(part.content) > 32 ? '…' : '') : '(empty)';
+
+    card.append(meta, titleLabel, sumLabel, beatsLabel, prev);
+    box.append(card);
+  });
+  applyBtn.disabled = false;
+}
+
+function splitAtSceneBreaks(text) {
+  const source = String(text || '');
+  const cuts = [0];
+  let pos = 0;
+  let blankRun = 0;
+  let gapStart = -1;
+  for (const m of source.matchAll(/[^\n]*(?:\n|$)/g)) {
+    const line = m[0];
+    if (!line) break;
+    const stripped = line.replace(/\n$/, '');
+    if (!stripped.trim()) {
+      if (blankRun === 0) gapStart = pos;
+      blankRun++;
+    } else {
+      if (isSceneBreakLine(stripped) && pos > cuts.at(-1)) {
+        cuts.push(pos);
+      } else if (blankRun >= 2 && gapStart > cuts.at(-1)) {
+        cuts.push(gapStart);
+      }
+      blankRun = 0;
+      gapStart = -1;
+    }
+    pos += line.length;
+  }
+  const parts = [];
+  for (let i = 0; i < cuts.length; i++) {
+    const start = cuts[i];
+    const end = i + 1 < cuts.length ? cuts[i + 1] : source.length;
+    const chunk = source.slice(start, end);
+    if (chunk.trim()) parts.push(chunk);
+    else if (parts.length) parts[parts.length - 1] += chunk;
+  }
+  return parts;
+}
+
+function openOrganizeModal(tab = 'split', preselectChId = '') {
+  if (!state.book || !chapters().length) return toast(`Add a ${unit('chapter')} first.`, 'err');
+  orgPendingSplit = null;
+  const pick = $('orgSplitChapter');
+  pick.replaceChildren();
+  chapters().forEach((c, i) => pick.add(new Option(`${i + 1}. ${c.title || 'Untitled'} (${nf(wc(c.content))} words)`, c.id)));
+  if (preselectChId && chapters().some((c) => c.id === preselectChId)) pick.value = preselectChId;
+  else if (state.chapterId && chapters().some((c) => c.id === state.chapterId)) pick.value = state.chapterId;
+  $('orgSplitStatus').textContent = '';
+  $('orgMergeStatus').textContent = '';
+  renderOrgSplitPreview();
+
+  const mergeList = $('orgMergeList');
+  mergeList.replaceChildren();
+  chapters().forEach((c, i) => {
+    const row = document.createElement('label');
+    row.className = 'org-merge-row';
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.value = c.id;
+    chk.dataset.words = String(wc(c.content));
+    const title = document.createElement('span');
+    title.textContent = `${i + 1}. ${c.title || 'Untitled'}`;
+    const meta = document.createElement('span');
+    meta.className = 'org-merge-meta';
+    meta.textContent = `${nf(wc(c.content))} words`;
+    row.append(chk, title, meta);
+    mergeList.append(row);
+  });
+
+  switchOrgTab(tab);
+  const dlg = $('organizeModal');
+  if (!dlg.open) dlg.showModal();
+}
+
+function wireOrganizeModal() {
+  const close = () => $('organizeModal').close();
+  $('organizeClose').onclick = $('organizeCancel').onclick = close;
+  els('#orgTabs button').forEach((b) => (b.onclick = () => switchOrgTab(b.dataset.orgtab)));
+  $('orgSplitChapter').onchange = () => {
+    orgPendingSplit = null;
+    $('orgSplitStatus').textContent = '';
+    renderOrgSplitPreview();
+  };
+
+  $('orgSplitSceneBtn').onclick = () => {
+    const ch = chapters().find((c) => c.id === $('orgSplitChapter').value);
+    if (!ch) return;
+    const rawParts = splitAtSceneBreaks(ch.content || '');
+    if (rawParts.length < 2) {
+      $('orgSplitStatus').textContent = 'No explicit scene breaks (* * *, ---, or blank gaps) found. Try "✦ Propose AI split points" instead.';
+      return;
+    }
+    orgPendingSplit = {
+      chapterId: ch.id,
+      rationale: `Detected ${rawParts.length} parts at explicit scene breaks.`,
+      parts: rawParts.map((content, idx) => ({
+        title: `${ch.title || 'Chapter'} — Part ${idx + 1}`,
+        summary: idx === 0 ? (ch.summary || '') : '',
+        beats: [],
+        content,
+      })),
+    };
+    $('orgSplitStatus').textContent = `Ready to split into ${rawParts.length} lossless chapters. Edit titles before applying.`;
+    renderOrgSplitPreview();
+  };
+
+  $('orgSplitAiBtn').onclick = async () => {
+    const ch = chapters().find((c) => c.id === $('orgSplitChapter').value);
+    if (!ch) return;
+    if (!state.model) return toast('Pick a model in the top bar first.', 'err');
+    const blocks = splitIntoSceneBlocks(ch.content || '');
+    if (blocks.length < 2) {
+      $('orgSplitStatus').textContent = 'This chapter is too short to split into multiple blocks.';
+      return;
+    }
+    const btn = $('orgSplitAiBtn');
+    btn.disabled = true;
+    $('orgSplitStatus').textContent = 'Analyzing chapter structure…';
+    try {
+      const targetParts = +$('orgSplitCount').value || undefined;
+      const res = await api('/plan/split-chapter', {
+        method: 'POST',
+        body: {
+          model: state.model,
+          meta: state.book.meta,
+          chapter: { title: ch.title, summary: ch.summary },
+          blocks: blocks.map(({ words, preview, hasSceneBreak }) => ({ words, preview, hasSceneBreak })),
+          targetParts,
+        },
+      });
+      const source = ch.content || '';
+      const parts = res.parts.map((p, idx) => {
+        const start = blocks[p.startBlock - 1].start;
+        const end = idx + 1 < res.parts.length ? blocks[res.parts[idx + 1].startBlock - 1].start : source.length;
+        return { title: cleanTitle(p.title), summary: p.summary || '', beats: p.beats || [], content: source.slice(start, end) };
+      });
+      if (parts.map((p) => p.content).join('') !== source) {
+        throw new Error('Split boundary check failed; original chapter left untouched.');
+      }
+      orgPendingSplit = { chapterId: ch.id, rationale: res.rationale, parts };
+      $('orgSplitStatus').textContent = `Proposed ${parts.length} lossless chapters. Review titles and summaries before applying.`;
+      renderOrgSplitPreview();
+    } catch (e) {
+      $('orgSplitStatus').textContent = e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  $('orgSplitApply').onclick = async () => {
+    if (!orgPendingSplit || orgPendingSplit.parts.length < 2) return;
+    const book = state.book;
+    const bookId = book.meta.id;
+    const idx = chapters().findIndex((c) => c.id === orgPendingSplit.chapterId);
+    if (idx < 0) return toast('Original chapter no longer exists.', 'err');
+    const orig = chapters()[idx];
+    const parts = orgPendingSplit.parts;
+    if (!confirm(`Split "${orig.title}" into ${parts.length} chapters?`)) return;
+
+    const btn = $('orgSplitApply');
+    btn.disabled = true;
+    try {
+      await flushEdits();
+      const baseList = chapters().map(stripContent);
+      const inserted = parts.map((p, pIdx) => ({
+        ...(pIdx === 0 ? { id: orig.id } : {}),
+        title: (p.title || '').trim() || `${orig.title} — Part ${pIdx + 1}`,
+        summary: p.summary || '',
+        beats: p.beats || [],
+        beatDone: [],
+        actId: orig.actId,
+        status: orig.status || 'draft',
+        x: null,
+        y: null,
+      }));
+      baseList.splice(idx, 1, ...inserted);
+      const savedOutline = await api(`/books/${bookId}/outline`, {
+        method: 'PUT',
+        body: { acts: acts(), chapters: baseList },
+      });
+      // Write new chapter files first so part 0 is never truncated before parts 1..k-1 are saved.
+      for (let pIdx = 1; pIdx < parts.length; pIdx++) {
+        const newCh = savedOutline.chapters[idx + pIdx];
+        await api(`/books/${bookId}/chapters/${newCh.id}`, {
+          method: 'PUT',
+          body: { content: parts[pIdx].content },
+        });
+      }
+      await api(`/books/${bookId}/chapters/${orig.id}`, {
+        method: 'PUT',
+        body: { content: parts[0].content },
+      });
+      state.book = await api('/books/' + bookId);
+      state.chapterId = orig.id;
+      autoLayout();
+      saveOutlineDebounced();
+      close();
+      renderChapterRail();
+      state.view === 'outline' ? renderOutline() : renderWrite();
+      toast(`Split into ${parts.length} chapters.`, 'ok');
+    } catch (e) {
+      $('orgSplitStatus').textContent = e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  $('orgSelectShortBtn').onclick = () => {
+    const checks = [...$('orgMergeList').querySelectorAll('input[type="checkbox"]')];
+    checks.forEach((c) => (c.checked = false));
+    let best = [];
+    let run = [];
+    for (const c of checks) {
+      if (Number(c.dataset.words) < 800) {
+        run.push(c);
+        if (run.length > best.length) best = [...run];
+      } else {
+        run = [];
+      }
+    }
+    if (best.length >= 2) {
+      best.forEach((c) => (c.checked = true));
+      $('orgMergeStatus').textContent = `Selected ${best.length} consecutive short chapters (< 800 words).`;
+    } else {
+      $('orgMergeStatus').textContent = 'No two consecutive chapters under 800 words found.';
+    }
+  };
+
+  $('orgMergeApply').onclick = async () => {
+    const pickedIds = [...$('orgMergeList').querySelectorAll('input[type="checkbox"]:checked')].map((c) => c.value);
+    if (pickedIds.length < 2) {
+      $('orgMergeStatus').textContent = 'Select at least two chapters to merge.';
+      return;
+    }
+    const pickedSet = new Set(pickedIds);
+    const ordered = chapters().filter((c) => pickedSet.has(c.id));
+    const target = ordered[0];
+    const sep = $('orgMergeDivider').checked ? '\n\n* * *\n\n' : '\n\n';
+    const mergedContent = ordered.map((c) => c.content || '').join(sep);
+    if (!confirm(`Merge ${ordered.length} chapters into "${target.title}"?`)) return;
+
+    const btn = $('orgMergeApply');
+    btn.disabled = true;
+    $('orgMergeStatus').textContent = 'Merging chapters…';
+    try {
+      await flushEdits();
+      let summary = ordered.map((c) => c.summary).filter(Boolean).join(' ');
+      let beats = ordered.flatMap((c) => c.beats || []);
+      if ($('orgMergeRefreshAi').checked && state.model) {
+        try {
+          $('orgMergeStatus').textContent = 'Generating unified summary and beats…';
+          const res = await api('/plan/chapter-beats', {
+            method: 'POST',
+            body: {
+              model: state.model,
+              meta: state.book.meta,
+              bible: state.book.bible,
+              chapter: { title: target.title, summary, content: mergedContent },
+            },
+          });
+          if (res.summary) summary = res.summary;
+          if (res.beats?.length) beats = res.beats;
+        } catch {}
+      }
+      const bookId = state.book.meta.id;
+      await api(`/books/${bookId}/chapters/${target.id}`, {
+        method: 'PUT',
+        body: { content: mergedContent },
+      });
+      const absorbed = new Set(ordered.slice(1).map((c) => c.id));
+      const nextList = chapters()
+        .filter((c) => !absorbed.has(c.id))
+        .map((c) => c.id === target.id
+          ? { ...stripContent(c), summary, beats, beatDone: [], x: null, y: null }
+          : stripContent(c));
+      await api(`/books/${bookId}/outline`, {
+        method: 'PUT',
+        body: { acts: acts(), chapters: nextList },
+      });
+      state.book = await api('/books/' + bookId);
+      state.chapterId = target.id;
+      autoLayout();
+      saveOutlineDebounced();
+      close();
+      renderChapterRail();
+      state.view === 'outline' ? renderOutline() : renderWrite();
+      toast(`Merged ${ordered.length} chapters into "${target.title}".`, 'ok');
+    } catch (e) {
+      $('orgMergeStatus').textContent = e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  };
 }
 
 function wireOutlineFacts() {
@@ -3351,6 +3871,8 @@ function wire() {
   $('rebuildBtn').onclick = () => buildOutline({ rebuild: true, btn: $('rebuildBtn') });
 
   // refine structure
+  $('organizeBtn').onclick = () => openOrganizeModal('split', state.chapterId);
+  $('writeSplitChapterBtn').onclick = () => openOrganizeModal('split', state.chapterId);
   $('refineBtn').onclick = openRefine;
   $('refineClose').onclick = $('refineCancel').onclick = closeRefine;
   $('refineRun').onclick = runRefine;
@@ -3393,6 +3915,12 @@ function wire() {
       review.openForChapter(rev.dataset.reviewCh);
       return;
     }
+    const splitBtn = e.target.closest('[data-split-ch]');
+    if (splitBtn) {
+      e.stopPropagation();
+      openOrganizeModal('split', splitBtn.dataset.splitCh);
+      return;
+    }
     const up = e.target.closest('[data-move-up]');
     const dn = e.target.closest('[data-move-dn]');
     const del = e.target.closest('[data-del-ch]');
@@ -3424,6 +3952,12 @@ function wire() {
       e.stopPropagation();
       go('review');
       review.openForChapter(rev.dataset.reviewCh);
+      return;
+    }
+    const splitBtn = e.target.closest('[data-split-ch]');
+    if (splitBtn) {
+      e.stopPropagation();
+      openOrganizeModal('split', splitBtn.dataset.splitCh);
       return;
     }
     nodeOpen(e);
@@ -3527,7 +4061,12 @@ function wire() {
     if (e.key === 'Enter') { e.preventDefault(); $('ed-add-beat-btn').click(); }
   });
   $('genBeatsBtn').onclick = generateChapterBeats;
+  $('suggestDirsBtn').onclick = suggestNextDirections;
+  $('directionsClose').onclick = () => ($('directionsBox').hidden = true);
   $('writeBibleSearch').oninput = renderWriteBible;
+  $('editor').addEventListener('input', debounce(() => {
+    if (state.view === 'write' && state.aiTab === 'bible') renderWriteBible();
+  }, 600));
   $('writeOpenBibleBtn').onclick = () => go('bible');
   $('focusBtn').onclick = () => toggleFocusMode(true);
   $('exitFocusBtn').onclick = () => toggleFocusMode(false);
@@ -3585,6 +4124,7 @@ function wire() {
   };
 
   // export
+  wireOrganizeModal();
   wireOutlineFacts();
   $('exportBtn').onclick = () => go('export');
   $('exportEpubBtn').onclick = doExport;

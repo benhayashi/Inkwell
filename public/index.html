@@ -158,6 +158,7 @@
                   <button data-map="map" class="on">◇ Map view</button>
                   <button data-map="list">☰ List view</button>
                 </div>
+                <button type="button" class="btn ghost" id="organizeBtn">✂ Split / merge</button>
                 <button class="btn notes" id="refineBtn" hidden>✎ Refine structure</button>
                 <button class="btn gold-ghost" id="rebuildBtn" hidden>↻ Rebuild from interview</button>
                 <button class="btn gold-ghost" id="autoArrangeBtn">✦ Auto-arrange</button>
@@ -236,6 +237,11 @@
                   <button type="button" class="chip" data-dir="Deepen the POV character's interior reaction.">Deepen POV</button>
                   <button type="button" class="chip" data-dir="Ground the scene in concrete sensory detail.">Sensory</button>
                 </div>
+                <button type="button" class="btn gold-ghost sm block" id="suggestDirsBtn">✦ Suggest 3 next directions</button>
+                <div class="critique-box" id="directionsBox" hidden>
+                  <div class="nc-head"><span>Next scene directions</span><button type="button" class="iconbtn sm" id="directionsClose" aria-label="Close directions">✕</button></div>
+                  <div id="directionsBody"></div>
+                </div>
                 <div class="row">
                   <button class="btn ghost half" id="critiqueBtn" title="Get editorial critique before rewriting">🔍 Critique</button>
                   <button class="btn notes half" id="reviseBtn">📝 Revise…</button>
@@ -308,9 +314,11 @@
                 <input id="ed-add-beat" class="instruction" placeholder="Add a scene beat…" />
                 <button type="button" class="btn ghost sm" id="ed-add-beat-btn">＋</button>
               </div>
+              <button type="button" class="btn ghost sm block" id="writeSplitChapterBtn">✂ Split or merge chapters…</button>
             </div>
 
             <div class="ai-tab-body" id="aiTab-bible" hidden>
+              <div id="activeSceneBox" class="active-scene-box"></div>
               <input id="writeBibleSearch" class="instruction" type="search" placeholder="Search characters, locations, tone…" aria-label="Search story bible" />
               <div id="writeBibleList" class="write-bible-list"></div>
               <button type="button" class="btn gold-ghost sm block" id="writeSyncBibleBtn">✦ Sync this chapter to Bible</button>
@@ -403,6 +411,7 @@
                     </label>
                     <div class="review-fields">
                       <label>Review scope<select id="reviewScope"></select></label>
+                      <label>Chunking strategy<select id="reviewChunkMode"></select></label>
                       <label>Section size in tokens<input type="number" id="reviewSize" min="128" max="131072" required></label>
                     </div>
                     <div class="lens-group">
@@ -414,6 +423,7 @@
                         <label class="lens-pill"><input type="checkbox" value="line"><span>Line &amp; Craft</span></label>
                         <label class="lens-pill"><input type="checkbox" value="classic"><span>Classic summary</span></label>
                       </div>
+                      <label class="setcheck"><input type="checkbox" id="reviewBatchLenses" checked> Batch compatible lenses per window (2–3× faster on local Ollama)</label>
                     </div>
                     <p class="sethint" id="reviewEstimate"></p>
                     <p class="sethint" style="margin-top:-8px"><button type="button" class="linkbtn" id="reviewModelSettings">Adjust review model, tokens &amp; thinking →</button></p>
@@ -425,6 +435,7 @@
                     <details class="report" id="rewritePanel">
                       <summary>4. Revise from plan &amp; notes</summary>
                       <label>Additional instructions for the selected scope<textarea rows="3" id="revisionBrief" maxlength="2000" placeholder="Change the ship’s name to Meridian. Keep the narrator’s dry humor."></textarea></label>
+                      <label class="setcheck"><input type="checkbox" id="reviewTargeted" checked> Targeted auto-edit: only rewrite sections matching findings or chapter directives</label>
                       <label class="setcheck"><input type="checkbox" id="reviewVerify" checked> Self-verify each revised section against notes &amp; canon (1 bounded repair if needed)</label>
                       <label class="setcheck"><input type="checkbox" id="reviewAutoClean" checked> Auto-clear addressed findings, directives &amp; old notes when a chapter revision is applied</label>
                       <p class="sethint" id="revisionEstimate"></p>
@@ -637,6 +648,59 @@
       <button class="btn primary" id="refineRun">Refine structure →</button>
       <button class="btn primary" id="refineAccept" hidden>Accept new structure</button>
     </div>
+</dialog>
+
+<!-- ========== ORGANIZE CHAPTERS (SPLIT / MERGE) ========== -->
+<dialog class="modal" id="organizeModal" closedby="any" aria-labelledby="organizeTitle">
+  <div class="modal-head">
+    <h1 id="organizeTitle" class="modal-title">Split or merge chapters</h1>
+    <button type="button" class="iconbtn" id="organizeClose" title="Close" aria-label="Close split or merge chapters">✕</button>
+  </div>
+  <div class="modal-body">
+    <div class="seg small" id="orgTabs" role="tablist" aria-label="Organize mode">
+      <button type="button" role="tab" aria-selected="true" data-orgtab="split" class="on">Split chapter</button>
+      <button type="button" role="tab" aria-selected="false" data-orgtab="merge">Merge chapters</button>
+    </div>
+
+    <section class="setsec" id="orgPane-split">
+      <p class="sethint">Divide a long chapter losslessly at explicit scene breaks or AI-proposed dramatic turns. All prose stays intact.</p>
+      <div class="review-fields">
+        <label>Chapter to split<select id="orgSplitChapter"></select></label>
+        <label>Target parts
+          <select id="orgSplitCount">
+            <option value="">Auto (2–4 parts)</option>
+            <option value="2">2 parts</option>
+            <option value="3">3 parts</option>
+            <option value="4">4 parts</option>
+            <option value="5">5 parts</option>
+          </select>
+        </label>
+      </div>
+      <div class="backup-buttons">
+        <button type="button" class="btn gold-ghost sm" id="orgSplitAiBtn">✦ Propose AI split points</button>
+        <button type="button" class="btn ghost sm" id="orgSplitSceneBtn">Split at scene breaks (* * *)</button>
+      </div>
+      <p id="orgSplitStatus" class="sethint" role="status"></p>
+      <div id="orgSplitPreview"></div>
+    </section>
+
+    <section class="setsec" id="orgPane-merge" hidden>
+      <p class="sethint">Combine two or more short chapters into one seamless chapter in reading order.</p>
+      <div class="backup-buttons" style="margin-bottom:10px">
+        <button type="button" class="btn ghost sm" id="orgSelectShortBtn">Select consecutive short chapters (&lt; 800 words)</button>
+      </div>
+      <div id="orgMergeList" class="org-merge-list"></div>
+      <label class="setcheck"><input type="checkbox" id="orgMergeDivider" checked> Insert <code>* * *</code> scene break between merged chapters</label>
+      <label class="setcheck"><input type="checkbox" id="orgMergeRefreshAi" checked> Generate unified summary &amp; beats with AI</label>
+      <p id="orgMergeStatus" class="sethint" role="status"></p>
+    </section>
+  </div>
+  <div class="modal-foot">
+    <div class="spacer"></div>
+    <button type="button" class="btn ghost" id="organizeCancel">Cancel</button>
+    <button type="button" class="btn primary" id="orgSplitApply" disabled>Apply chapter split</button>
+    <button type="button" class="btn primary" id="orgMergeApply" hidden>Merge selected chapters</button>
+  </div>
 </dialog>
 
 <!-- ========== SETTINGS ========== -->

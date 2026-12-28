@@ -12,12 +12,18 @@ import {
   agentPassMessages,
   bibleEditMessages,
   chapterBeatsMessages,
+  chapterSplitMessages,
   critiquePassageMessages,
+  multiLensPassMessages,
+  nextDirectionsMessages,
   revisionPlanMessages,
   validateAgentPass,
   validateBibleEdit,
   validateChapterBeats,
+  validateChapterSplit,
   validateCritique,
+  validateMultiLensPass,
+  validateNextDirections,
   validateRevisionPlan,
   validateVerification,
   verifyRevisionMessages,
@@ -25,7 +31,14 @@ import {
 import { buildWriteMessages } from '../lib/context.js';
 import { DEFAULT_SETTINGS } from '../lib/store.js';
 import { resolveAutoThink, taskFor } from '../lib/workflow.js';
-import { budget } from '../public/budget.js';
+import { budget, estimatedTokens } from '../public/budget.js';
+import {
+  grainLimitFor,
+  locateFindingSpan,
+  packCrossChapterWindows,
+  semanticSections,
+  splitIntoSceneBlocks,
+} from '../public/chunker.js';
 import { diffStats, wordDiff } from '../public/diff.js';
 import {
   buildMemory,
@@ -988,4 +1001,252 @@ test('editor fullWidth defaults to true and merges cleanly with legacy settings.
   })).json();
   assert.equal(updated.editor.fullWidth, false);
   assert.equal(updated.editor.measure, 84);
+});
+
+test('semantic multi-grain chunking, cross-chapter packing, lens batching, targeted rewrites, and smart context work end-to-end', async (t) => {
+  // 1. semanticSections respects scene breaks, protects dialogue volleys, stays lossless, and preserves surrogate pairs.
+  const prose = [
+    'Opening scene with enough narrative setup to pass the minimum cut threshold before a scene break.',
+    'More harbor atmosphere as the wind shifts across the piers and lanterns swing above wet cobbles.',
+    'Third sentence adding extra length so the scene divider sits comfortably past twenty-two percent.',
+    '* * *',
+    '"Where is the key?" asked Mara.',
+    '',
+    '"I left it by the dock," Iven replied.',
+    '',
+    '"You never leave anything behind," she whispered.',
+    '',
+    'The gull cried above the mast as the mist rolled over the quay and hid the stern lantern.',
+    'A final line closes the scene with a surrogate emoji 📖 intact.',
+  ].join('\n');
+  const sceneParts = semanticSections(prose, 160, { mode: 'scene' });
+  assert.equal(sceneParts.map(p => prose.slice(p.start, p.end)).join(''), prose);
+  assert.ok(sceneParts.every(p => estimatedTokens(prose.slice(p.start, p.end)) <= 160));
+  assert.ok(sceneParts.some(p => prose.slice(p.start, p.end).includes('* * *') && prose.slice(p.start, p.end).trimEnd().endsWith('* * *')));
+  assert.ok(sceneParts.every(p => !/[\uD800-\uDBFF]$/.test(prose.slice(p.start, p.end))));
+
+  assert.ok(grainLimitFor(2000, 8000, 'macro-lens', 'adaptive') >= 3000);
+  assert.ok(grainLimitFor(2000, 8000, 'micro-lens', 'adaptive') <= 1000);
+  assert.ok(grainLimitFor(2000, 8000, 'scene-lens', 'fine') <= 950);
+
+  // 2. packCrossChapterWindows packs 3 short chapters into 1 window with seams and locateFindingSpan routes accurately.
+  const shortBook = {
+    review: { brief: 'Track the lantern.', desk: {} },
+    bible: {},
+    outline: {
+      chapters: [
+        { id: 'c1', title: 'Dock', content: 'Mara found the brass lantern on the wet dock.' },
+        { id: 'c2', title: 'Stair', content: 'Iven climbed the crooked stair with a torn chart.' },
+        { id: 'c3', title: 'Bell', content: 'The harbor bell rang three times before dawn.' },
+      ],
+    },
+  };
+  const packed = packCrossChapterWindows(shortBook.outline.chapters, 1200, { allowMultiChapter: true, seamWords: 40 });
+  assert.equal(packed.length, 1);
+  assert.equal(packed[0].segments.length, 3);
+  assert.match(packed[0].passageText, /\[SEGMENT c2/);
+  const routed = locateFindingSpan(packed[0].segments, { chapterId: 'c3', quote: 'harbor bell rang' });
+  assert.equal(routed.chapterId, 'c3');
+  assert.equal(routed.start, 0);
+
+  // 3. runSpecialistDesk in adaptive + batchLenses mode uses agent-batch and routes findings per chapter.
+  const deskCalls = [];
+  await runSpecialistDesk({
+    book: shortBook,
+    b: { model: 'local', output: 2048, context: 8192 },
+    lenses: ['continuity', 'pacing', 'voice', 'line'],
+    scope: '',
+    chunks: ch => semanticSections(ch.content, 500),
+    contextFor: () => 'context',
+    save: async () => {},
+    progress() {},
+    basis: 'b1',
+    chunkMode: 'adaptive',
+    batchLenses: true,
+    baseLimit: 1200,
+    request: async (action, body) => {
+      deskCalls.push({ action, lenses: body.lenses });
+      if (action === 'agent-batch' && body.lenses.includes('continuity')) {
+        return {
+          summary: 'Three short openings packed.',
+          findings: [
+            { lens: 'continuity', chapterId: 'c1', severity: 'high', category: 'Prop', quote: 'brass lantern', issue: 'Was iron earlier.', suggestion: 'Make it iron.' },
+            { lens: 'pacing', chapterId: 'c3', severity: 'medium', category: 'Hook', quote: 'harbor bell rang', issue: 'Delayed sound.', suggestion: 'Open with the bell.' },
+          ],
+        };
+      }
+      return {
+        summary: 'Craft check.',
+        findings: [
+          { lens: 'line', severity: 'low', category: 'Echo', quote: 'wet dock', issue: 'Generic adjective.', suggestion: 'Use slick.' },
+        ],
+      };
+    },
+  });
+  // 1 macro batch call across all 3 chapters + 3 micro batch calls (voice+line per chapter) = 4 calls instead of 12!
+  assert.equal(deskCalls.length, 4);
+  assert.equal(deskCalls[0].action, 'agent-batch');
+  assert.equal(shortBook.review.desk.c1.lenses.continuity.parts[0].findings[0].quote, 'brass lantern');
+  assert.equal(shortBook.review.desk.c3.lenses.pacing.parts[0].findings[0].quote, 'harbor bell rang');
+
+  // 4. prepareRevisions with targeted: true skips clean sections with 0 LLM calls.
+  const secA = 'Mara walked into the silent archive and picked up the iron key on the desk. '.repeat(25);
+  const secB = 'The rain hammered the tall glass roof while the clock struck midnight over the empty courtyard. '.repeat(25);
+  const secC = 'Outside the northern gate, a lone watchman checked his pocket watch and turned back toward the bridge. '.repeat(25);
+  const targetContent = secA + '\n\n' + secB + '\n\n' + secC;
+  const targetBook = {
+    bible: {},
+    outline: { chapters: [{ id: 'ch-t', title: 'Archive', content: targetContent }] },
+    review: {
+      revisionBrief: '',
+      desk: {
+        'ch-t': {
+          source: fingerprint(targetContent),
+          lenses: {
+            continuity: {
+              total: 1,
+              parts: [{
+                start: 0,
+                end: targetContent.length,
+                findings: [{ id: 'ft-1', severity: 'high', category: 'Prop', quote: 'hammered the tall glass roof', issue: 'Roof is slate.', suggestion: 'Change glass roof to slate roof.', included: true }],
+              }],
+            },
+          },
+        },
+      },
+      plan: {
+        strategy: 'Fix material continuity.',
+        directives: [{ chapterId: 'ch-t', priority: 'high', category: 'Prop', directive: 'Change glass roof to slate roof.', approved: true }],
+      },
+    },
+  };
+  let targetCalls = 0;
+  await prepareRevisions({
+    book: targetBook,
+    b: { model: 'local', output: 1800, context: 8192, thinking: 'false' },
+    size: 500,
+    scope: 'ch-t',
+    split: semanticSections,
+    basis: 'b1',
+    targeted: true,
+    chunkMode: 'adaptive',
+    save: async () => {},
+    progress() {},
+    request: async (_action, body) => {
+      targetCalls++;
+      return { text: body.passage.replaceAll('glass roof', 'slate roof') };
+    },
+  });
+  assert.equal(targetCalls, 1);
+  const tParts = targetBook.review.batch.chapters['ch-t'].parts;
+  assert.equal(tParts.filter(p => p.autoSkipped).length, tParts.length - 1);
+  assert.equal(tParts.filter(p => !p.autoSkipped).length, 1);
+
+  // 5. Smart Bible entity filtering (>12 characters) keeps active + pinned cast and injects memoryDigest.
+  const manyChars = Array.from({ length: 16 }, (_, i) => ({
+    name: i === 14 ? 'Zora Vance' : `Minor${i + 1}`,
+    role: 'supporting',
+    description: `Detail for character ${i + 1}.`,
+  }));
+  manyChars[15] = { name: 'PinnedHero', role: 'supporting', description: 'Must stay in context.' };
+  const writePrompt = buildWriteMessages({
+    meta: { title: 'Big Cast', genre: 'mystery', pov: 'Third', tense: 'Past' },
+    bible: { characters: manyChars, locations: [] },
+    chapter: { title: 'Clue', summary: 'Zora arrives.' },
+    priorText: 'Zora Vance opened the envelope.',
+    action: 'continue',
+    includeBible: true,
+    includeSummary: true,
+    memoryDigest: 'Recent canon — Props/Details: silver compass.',
+    pinnedEntities: ['PinnedHero'],
+  })[0].content;
+  assert.match(writePrompt, /Zora Vance/);
+  assert.match(writePrompt, /PinnedHero/);
+  assert.match(writePrompt, /Off-stage cast:/);
+  assert.match(writePrompt, /silver compass/);
+
+  // 6. splitIntoSceneBlocks is lossless across multi-paragraph prose.
+  const splitSource = ('Paragraph one has several words of narrative prose. '.repeat(8) + '\n\n* * *\n\n' + 'Paragraph two moves the story to the harbor pier. '.repeat(8)).repeat(3);
+  const blocks = splitIntoSceneBlocks(splitSource);
+  assert.ok(blocks.length >= 3);
+  assert.equal(blocks.map(b => splitSource.slice(b.start, b.end)).join(''), splitSource);
+
+  // 7. HTTP boundary tests for agent-batch, directions, split-chapter, and unprofiled /api/write refine budget.
+  assert.equal(taskFor('/api/review/agent-batch'), 'review');
+  assert.equal(taskFor('/api/write/directions'), 'review');
+  assert.equal(taskFor('/api/plan/split-chapter'), 'review');
+  assert.equal(validateMultiLensPass({ summary: 'Ok', findings: [{ lens: 'pacing', chapterId: 'c1', severity: 'low', category: 'Hook', quote: 'a b c d', issue: 'Slow', suggestion: 'Cut' }] }, ['continuity', 'pacing']).findings[0].lens, 'pacing');
+  assert.equal(validateNextDirections({ directions: [{ label: 'Twist', angle: 'Reveal', direction: 'Show the letter.' }] }).directions.length, 1);
+  assert.equal(validateChapterSplit({ rationale: 'Natural break.', parts: [{ startBlock: 1, title: 'One', summary: 'A', beats: [] }, { startBlock: 2, title: 'Two', summary: 'B', beats: [] }] }, 3).parts.length, 2);
+
+  const stubPort = await freePort();
+  const appPort = await freePort();
+  const booksDir = await fs.mkdtemp(path.join(os.tmpdir(), 'inkwell-multi-'));
+  let lastWritePredict = null;
+  const stub = http.createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'stand-in:latest' }] }));
+    if (req.url === '/api/show') return res.end(JSON.stringify({ capabilities: ['completion'] }));
+    let raw = '';
+    for await (const c of req) raw += c;
+    const body = JSON.parse(raw);
+    const sys = body.messages?.[0]?.content || '';
+    if (body.stream) {
+      lastWritePredict = body.options?.num_predict;
+      res.setHeader('Content-Type', 'application/x-ndjson');
+      return res.end(JSON.stringify({ message: { role: 'assistant', content: 'Revised line.' }, done: true }) + '\n');
+    }
+    if (sys.includes('editorial panel')) {
+      return res.end(JSON.stringify({
+        message: { role: 'assistant', content: JSON.stringify({ summary: 'Batch done.', findings: [{ lens: 'pacing', chapterId: 'c1', severity: 'high', category: 'Hook', quote: 'wet dock', issue: 'Slow', suggestion: 'Cut opening' }] }) },
+        done_reason: 'stop', eval_count: 50,
+      }));
+    }
+    if (sys.includes('3 contrasting')) {
+      return res.end(JSON.stringify({
+        message: { role: 'assistant', content: JSON.stringify({ directions: [{ label: 'Conflict', angle: 'Confrontation', direction: 'Have Iven question the map.' }, { label: 'Interior', angle: 'Doubt', direction: 'Stay in Mara\'s hesitation.' }, { label: 'Reveal', angle: 'Clue', direction: 'Notice a forged seal.' }] }) },
+        done_reason: 'stop', eval_count: 50,
+      }));
+    }
+    if (sys.includes('dividing one long chapter')) {
+      return res.end(JSON.stringify({
+        message: { role: 'assistant', content: JSON.stringify({ rationale: 'Clean scene turn.', parts: [{ startBlock: 1, title: 'Harbor', summary: 'Arrival.', beats: ['Lands'] }, { startBlock: 2, title: 'Tower', summary: 'Climb.', beats: ['Finds door'] }] }) },
+        done_reason: 'stop', eval_count: 50,
+      }));
+    }
+    return res.end(JSON.stringify({ message: { role: 'assistant', content: '{}' }, done_reason: 'stop', eval_count: 10 }));
+  });
+  await new Promise(resolve => stub.listen(stubPort, '127.0.0.1', resolve));
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: path.resolve('.'),
+    env: { ...process.env, PORT: String(appPort), INKWELL_HOST: '127.0.0.1', OLLAMA_HOST: `http://127.0.0.1:${stubPort}`, INKWELL_BOOKS: path.join(booksDir, 'books') },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => { child.kill(); stub.close(); await fs.rm(booksDir, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${appPort}`;
+  await waitFor(`${base}/api/models`, child);
+
+  const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const batchRes = await post('/api/review/agent-batch', { model: 'stand-in:latest', lenses: ['continuity', 'pacing'], context: 'Ctx', passage: 'At the wet dock.' });
+  assert.equal(batchRes.status, 200, await batchRes.clone().text());
+  assert.equal((await batchRes.json()).findings[0].lens, 'pacing');
+
+  const dirRes = await post('/api/write/directions', { model: 'stand-in:latest', meta: { title: 'Fog' }, bible: {}, chapter: { title: 'One' }, priorText: 'She waited.' });
+  assert.equal(dirRes.status, 200, await dirRes.clone().text());
+  assert.equal((await dirRes.json()).directions.length, 3);
+
+  const splitRes = await post('/api/plan/split-chapter', {
+    model: 'stand-in:latest', meta: { title: 'Fog' }, chapter: { title: 'One' },
+    blocks: [{ words: 200, preview: 'First block', hasSceneBreak: false }, { words: 220, preview: 'Second block', hasSceneBreak: true }],
+  });
+  assert.equal(splitRes.status, 200, await splitRes.clone().text());
+  assert.equal((await splitRes.json()).parts.length, 2);
+
+  const writeRes = await post('/api/write', {
+    model: 'stand-in:latest', meta: { title: 'Fog', pov: 'Third', tense: 'Past' }, bible: {},
+    chapter: { title: 'One' }, selection: 'Old line.', notes: 'Sharpen.', action: 'revise',
+  });
+  assert.equal(writeRes.status, 200);
+  await writeRes.text();
+  assert.equal(lastWritePredict, 4096);
 });

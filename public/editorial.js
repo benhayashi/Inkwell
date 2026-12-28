@@ -1,4 +1,11 @@
 import { estimatedTokens } from './budget.js';
+import {
+  chunkNeedsTargetedRewrite,
+  grainLimitFor,
+  locateFindingSpan,
+  packCrossChapterWindows,
+  semanticSections,
+} from './chunker.js';
 import { diffStats, wordDiff } from './diff.js';
 
 export const LENSES = [
@@ -73,50 +80,199 @@ export async function buildMemory({ book, b, chunks, request, progress, save, on
   }
 }
 
-export async function runSpecialistDesk({ book, b, lenses, scope, chunks, contextFor, request, progress, save, basis }) {
+export async function runSpecialistDesk({
+  book,
+  b,
+  lenses,
+  scope,
+  chunks,
+  contextFor,
+  request,
+  progress,
+  save,
+  basis,
+  chunkMode = 'fixed',
+  batchLenses = false,
+  baseLimit = 3000,
+}) {
   const desk = book.review.desk ||= {};
   const data = book.review;
   const memoryKey = fingerprint(JSON.stringify(data.memory || {}));
   const selected = LENSES.map(l => l.id).filter(id => lenses.includes(id));
   if (!selected.length) return;
 
-  for (const [index, ch] of book.outline.chapters.entries()) {
-    if (scope && scope !== ch.id) continue;
-    const parts = chunks(ch);
-    if (!parts.length) continue;
-    const source = fingerprint(ch.content);
-    const chapterDesk = desk[ch.id] && desk[ch.id].source === source
-      ? desk[ch.id]
-      : (desk[ch.id] = { source, basis, model: b.model, brief: data.brief || '', lenses: {} });
-    chapterDesk.basis = basis;
-    chapterDesk.model = b.model;
-    chapterDesk.brief = data.brief || '';
+  if (chunkMode === 'fixed' && !batchLenses) {
+    for (const [index, ch] of book.outline.chapters.entries()) {
+      if (scope && scope !== ch.id) continue;
+      const parts = chunks(ch);
+      if (!parts.length) continue;
+      const source = fingerprint(ch.content);
+      const chapterDesk = desk[ch.id] && desk[ch.id].source === source
+        ? desk[ch.id]
+        : (desk[ch.id] = { source, basis, model: b.model, brief: data.brief || '', lenses: {} });
+      chapterDesk.basis = basis;
+      chapterDesk.model = b.model;
+      chapterDesk.brief = data.brief || '';
 
-    for (const lens of selected) {
-      const sig = fingerprint(JSON.stringify([memoryKey, b, data.brief || '', source, basis, lens, parts]));
-      let pass = chapterDesk.lenses[lens];
-      if (!pass || pass.signature !== sig) {
-        pass = chapterDesk.lenses[lens] = { signature: sig, parts: [], total: parts.length };
+      for (const lens of selected) {
+        const sig = fingerprint(JSON.stringify([memoryKey, b, data.brief || '', source, basis, lens, parts]));
+        let pass = chapterDesk.lenses[lens];
+        if (!pass || pass.signature !== sig) {
+          pass = chapterDesk.lenses[lens] = { signature: sig, parts: [], total: parts.length };
+        }
+        const label = LENSES.find(l => l.id === lens)?.short || lens;
+        for (let i = pass.parts.length; i < parts.length; i++) {
+          const { start, end } = parts[i];
+          progress(label + ' pass ·', ch, i, parts.length);
+          const context = contextFor(index, pass.parts);
+          const report = await request('agent-pass', {
+            model: b.model,
+            lens,
+            context,
+            passage: ch.content.slice(start, end),
+          });
+          const findings = (report.findings || []).map((f, fi) => ({
+            ...f,
+            id: `${ch.id}-${lens}-${i}-${fi}`,
+            included: true,
+          }));
+          pass.parts.push({ start, end, summary: report.summary, findings });
+          await save(book);
+        }
       }
-      const label = LENSES.find(l => l.id === lens)?.short || lens;
-      for (let i = pass.parts.length; i < parts.length; i++) {
-        const { start, end } = parts[i];
-        progress(label + ' pass ·', ch, i, parts.length);
-        const context = contextFor(index, pass.parts);
-        const report = await request('agent-pass', {
-          model: b.model,
-          lens,
-          context,
-          passage: ch.content.slice(start, end),
-        });
-        const findings = (report.findings || []).map((f, fi) => ({
-          ...f,
-          id: `${ch.id}-${lens}-${i}-${fi}`,
-          included: true,
-        }));
-        pass.parts.push({ start, end, summary: report.summary, findings });
-        await save(book);
+    }
+    return;
+  }
+
+  const groups = [];
+  if (chunkMode === 'adaptive') {
+    const macro = selected.filter(l => l === 'continuity' || l === 'pacing');
+    const micro = selected.filter(l => l === 'voice' || l === 'line');
+    if (macro.length) {
+      if (batchLenses || macro.length === 1) groups.push({ lenses: macro, stage: 'macro-lens', allowMultiChapter: !scope });
+      else for (const l of macro) groups.push({ lenses: [l], stage: 'macro-lens', allowMultiChapter: !scope });
+    }
+    if (micro.length) {
+      if (batchLenses && micro.length > 1) {
+        groups.push({ lenses: micro, stage: micro.includes('line') ? 'micro-lens' : 'scene-lens', allowMultiChapter: false });
+      } else {
+        for (const l of micro) groups.push({ lenses: [l], stage: l === 'line' ? 'micro-lens' : 'scene-lens', allowMultiChapter: false });
       }
+    }
+  } else {
+    const allowMulti = !scope && chunkMode === 'cross-chapter';
+    const stage = chunkMode === 'fine' ? 'micro-lens' : 'scene-lens';
+    if (batchLenses && selected.length > 1) groups.push({ lenses: selected, stage, allowMultiChapter: allowMulti });
+    else for (const l of selected) groups.push({ lenses: [l], stage, allowMultiChapter: allowMulti });
+  }
+
+  const availPassage = Math.max(256, Math.floor((b.context - b.output - 1024) * 0.55));
+  const chapterById = new Map(book.outline.chapters.map(c => [c.id, c]));
+  const deskGroups = data.deskGroups ||= {};
+
+  for (const { lenses: groupLenses, stage, allowMultiChapter } of groups) {
+    const limit = grainLimitFor(baseLimit, availPassage, stage, chunkMode);
+    const windows = packCrossChapterWindows(book.outline.chapters, limit, {
+      scope,
+      allowMultiChapter,
+      sectionMode: chunkMode === 'scene' ? 'scene' : 'fixed',
+    });
+    if (!windows.length) continue;
+
+    const segCounts = new Map();
+    for (const win of windows) {
+      for (const seg of win.segments) {
+        segCounts.set(seg.chapterId, (segCounts.get(seg.chapterId) || 0) + 1);
+      }
+    }
+
+    for (const chId of segCounts.keys()) {
+      const ch = chapterById.get(chId);
+      if (!ch) continue;
+      const source = fingerprint(ch.content);
+      const chapterDesk = desk[chId] && desk[chId].source === source
+        ? desk[chId]
+        : (desk[chId] = { source, basis, model: b.model, brief: data.brief || '', lenses: {} });
+      chapterDesk.basis = basis;
+      chapterDesk.model = b.model;
+      chapterDesk.brief = data.brief || '';
+    }
+
+    const groupKey = `${scope || 'all'}:${groupLenses.join('+')}`;
+    const groupSig = fingerprint(JSON.stringify([memoryKey, b, data.brief || '', basis, chunkMode, batchLenses, groupLenses, windows.map(w => w.signature)]));
+    const intact = deskGroups[groupKey]?.signature === groupSig && [...segCounts.keys()].every(chId =>
+      groupLenses.every(l => desk[chId]?.lenses?.[l]?.signature === groupSig)
+    );
+    if (!intact) {
+      deskGroups[groupKey] = { signature: groupSig, done: 0, total: windows.length, summaries: [] };
+      for (const [chId, totalSegs] of segCounts.entries()) {
+        if (!desk[chId]) continue;
+        for (const l of groupLenses) {
+          desk[chId].lenses[l] = { signature: groupSig, parts: [], total: totalSegs };
+        }
+      }
+    }
+
+    const groupState = deskGroups[groupKey];
+    const priorSummaries = (groupState.summaries || []).map(s => ({ summary: s }));
+    const groupLabel = groupLenses.map(l => LENSES.find(x => x.id === l)?.short || l).join(' + ');
+
+    for (let wIdx = groupState.done; wIdx < windows.length; wIdx++) {
+      const win = windows[wIdx];
+      const primaryCh = book.outline.chapters[win.primaryChapterIndex] || { id: win.primaryChapterId, title: 'Manuscript' };
+      progress(groupLabel + ' pass ·', primaryCh, wIdx, windows.length);
+      const context = contextFor(win.primaryChapterIndex, priorSummaries);
+      const report = groupLenses.length > 1
+        ? await request('agent-batch', {
+            model: b.model,
+            lenses: groupLenses,
+            context,
+            passage: win.passageText,
+          })
+        : await request('agent-pass', {
+            model: b.model,
+            lens: groupLenses[0],
+            context,
+            passage: win.passageText,
+          });
+
+      const buckets = new Map();
+      for (const seg of win.segments) {
+        for (const l of groupLenses) {
+          buckets.set(`${seg.chapterId}:${seg.start}:${l}`, {
+            chapterId: seg.chapterId,
+            lens: l,
+            part: { start: seg.start, end: seg.end, summary: report.summary, findings: [] },
+          });
+        }
+      }
+
+      for (const [fi, raw] of (report.findings || []).entries()) {
+        const targetLens = groupLenses.includes(raw.lens) ? raw.lens : groupLenses[0];
+        const loc = locateFindingSpan(win.segments, raw);
+        const key = `${loc.chapterId}:${loc.start}:${targetLens}`;
+        const fallbackKey = `${win.segments[0].chapterId}:${win.segments[0].start}:${targetLens}`;
+        const bucket = buckets.get(key) || buckets.get(fallbackKey);
+        if (bucket) {
+          const { chapterId: _dropCh, ...cleanFinding } = raw;
+          bucket.part.findings.push({
+            ...cleanFinding,
+            lens: targetLens,
+            id: `${bucket.chapterId}-${targetLens}-w${wIdx}-${fi}`,
+            included: true,
+          });
+        }
+      }
+
+      for (const { chapterId, lens, part } of buckets.values()) {
+        if (desk[chapterId]?.lenses?.[lens]) {
+          desk[chapterId].lenses[lens].parts.push(part);
+        }
+      }
+      priorSummaries.push({ summary: report.summary });
+      groupState.summaries = priorSummaries.map(p => p.summary);
+      groupState.done = wIdx + 1;
+      await save(book);
     }
   }
 }
@@ -558,9 +714,11 @@ export function cleanupReview(book, mode = 'finished', scope = '') {
     delete data.batch;
     delete data.plan;
     delete data.desk;
+    delete data.deskGroups;
     delete data.chapters;
     delete data.savedNotes;
   } else if (mode === 'chapter' && scope) {
+    delete data.deskGroups;
     if (data.batch?.chapters?.[scope]) {
       delete data.batch.chapters[scope];
       removedRevisions = 1;
@@ -681,6 +839,8 @@ export function cleanupReview(book, mode = 'finished', scope = '') {
     }
   }
 
+  if (!data.desk) delete data.deskGroups;
+
   return {
     removedRevisions,
     removedDirectives,
@@ -691,7 +851,21 @@ export function cleanupReview(book, mode = 'finished', scope = '') {
   };
 }
 
-export async function prepareRevisions({ book, b, size, scope, split, request, progress, save, basis, verify = false, verifyBudget }) {
+export async function prepareRevisions({
+  book,
+  b,
+  size,
+  scope,
+  split,
+  request,
+  progress,
+  save,
+  basis,
+  verify = false,
+  verifyBudget,
+  chunkMode = 'fixed',
+  targeted = false,
+}) {
   const data = book.review;
   const notes = (data.revisionBrief || '').trim();
   const activeDirectives = (data.plan?.directives || []).filter(d => d.approved !== false && !d.completed && (d.directive || '').trim());
@@ -700,20 +874,47 @@ export async function prepareRevisions({ book, b, size, scope, split, request, p
   const selected = book.outline.chapters.filter(ch => !scope || ch.id === scope);
   const selectedKey = selected.map(ch => [ch.id, fingerprint(ch.content || '')]);
   const planKey = hasApprovedPlan ? activeDirectives : [];
-  const key = fingerprint(JSON.stringify([b, size, notes, planKey, scope, basis, selectedKey, data.memory, !!verify]));
+  const keyPayload = [b, size, notes, planKey, scope, basis, selectedKey, data.memory, !!verify];
+  if (chunkMode !== 'fixed' || targeted) keyPayload.push(chunkMode, !!targeted);
+  const key = fingerprint(JSON.stringify(keyPayload));
   if (data.batch?.key !== key) {
     if (data.batch && batchHasUndoOrPending(book) && typeof confirm === 'function' && !confirm('Replace the previous revision preview and its undo history? Applied prose stays in the manuscript.')) return false;
     data.batch = { key, notes: notes || 'Approved Stage 3 editorial directives', model: b.model, chapters: {} };
   }
   const batch = data.batch;
   delete batch.complete;
+  const effectiveBase = chunkMode === 'adaptive' || chunkMode === 'fine' ? Math.min(size, 1050) : size;
+  const revLimit = revisionSize(b, effectiveBase);
+  const splitFn = chunkMode === 'scene'
+    ? (txt, lim) => semanticSections(txt, lim, { mode: 'scene' })
+    : split;
+  const targetedActive = !!targeted && !notes;
+
   let previous = '';
   for (const [index, ch] of book.outline.chapters.entries()) {
     if (scope && ch.id !== scope) continue;
     const chapterNotes = effectiveNotesForChapter(data, ch.id);
-    if (!chapterNotes) continue;
-    const parts = split(ch.content, revisionSize(b, size));
+    const parts = splitFn(ch.content, revLimit);
     if (!parts.length) continue;
+
+    const partChecks = targetedActive
+      ? parts.map(p => chunkNeedsTargetedRewrite(book, ch, p.start, p.end))
+      : null;
+
+    if (targetedActive && !partChecks.some(c => c.needed)) continue;
+    if (!chapterNotes && !partChecks?.some(c => c.needed)) continue;
+
+    if (index > 0) {
+      const prevCh = book.outline.chapters[index - 1];
+      const prevEntry = prevCh ? batch.chapters[prevCh.id] : null;
+      if (prevEntry && prevEntry.parts.length === prevEntry.total && prevEntry.original === prevCh.content) {
+        try { previous = revisedText(prevEntry.original, prevEntry.parts).slice(-800); }
+        catch { previous = (prevCh?.content || '').slice(-800); }
+      } else {
+        previous = (prevCh?.content || '').slice(-800);
+      }
+    }
+
     if (!batch.chapters[ch.id] || batch.chapters[ch.id].original !== ch.content) {
       batch.chapters[ch.id] = { original: ch.content, parts: [], total: parts.length };
     }
@@ -722,23 +923,40 @@ export async function prepareRevisions({ book, b, size, scope, split, request, p
       const { start, end } = parts[i];
       if (!entry.parts[i]) {
         const passage = ch.content.slice(start, end);
-        const room = b.context - b.output - estimatedTokens(chapterNotes + passage) - 1024;
+        const checkInfo = partChecks?.[i];
+        if (targetedActive && checkInfo && !checkInfo.needed) {
+          entry.parts.push({ start, end, text: passage, skip: true, autoSkipped: true });
+          previous = passage;
+          continue;
+        }
+        let sectionNotes = chapterNotes;
+        if (checkInfo?.matchedFindings?.length) {
+          const localNotes = checkInfo.matchedFindings
+            .slice(0, 5)
+            .map(f => `- [${f.category || f.lens || 'Fix'}] ${f.suggestion}${f.quote ? ` (around "${clip(f.quote, 25)}")` : ''}`)
+            .join('\n');
+          sectionNotes = ([sectionNotes, 'Section-specific fixes:\n' + localNotes].filter(Boolean).join('\n\n')).slice(0, 2000);
+        }
+        const room = b.context - b.output - estimatedTokens(sectionNotes + passage) - 1024;
         if (room < 256) throw new Error('Shorten your changes or increase the rewrite context.');
+        const nextSlice = end < ch.content.length
+          ? ch.content.slice(end, end + 1200)
+          : (book.outline.chapters[index + 1]?.content || '').slice(0, 800);
         const context = [
           'Chapter ' + (index + 1) + ' · ' + clip(ch.title, 60),
           ledgerContext(book, index, room * 0.55),
           'Author style: ' + clip(book.bible?.styleGuide || '', room * 0.1),
           'End of preceding revision: ' + clip(previous.slice(-Math.floor(room * 0.42)), room * 0.18),
-          'Next passage: ' + clip(ch.content.slice(end, end + 1200), room * 0.1),
+          'Next passage: ' + clip(nextSlice, room * 0.1),
         ].join('\n');
         progress('Revising', ch, i, parts.length);
-        let { text } = await request('revise', { model: b.model, passage, context, notes: chapterNotes });
+        let { text } = await request('revise', { model: b.model, passage, context, notes: sectionNotes });
         let verification;
         if (verify) {
           progress('Verifying', ch, i, parts.length);
           const check = await request('verify', {
             model: (verifyBudget || b).model,
-            notes: chapterNotes,
+            notes: sectionNotes,
             original: passage,
             revised: text,
             context: clip(context, 1200),
@@ -752,7 +970,7 @@ export async function prepareRevisions({ book, b, size, scope, split, request, p
               model: b.model,
               passage,
               context: repairContext,
-              notes: chapterNotes,
+              notes: sectionNotes,
             });
             text = repaired.text;
             verification = { status: 'repaired', note: check.repairNote, issues: check.issues || [] };
@@ -1186,71 +1404,89 @@ export function renderBatch(book, container, apply, applyAll, {
     container.append(doneBanner);
   }
 
+  function renderPartBox(part, i, { entry, applied, stale }) {
+    const box = element('article');
+    const original = (entry.original || '').slice(part.start, part.end);
+    const stats = diffStats(original, part.text);
+    const metaBar = element('div', '', 'rev-part-head');
+    metaBar.append(element('b', 'Section ' + (i + 1)));
+    metaBar.append(element('span', part.autoSkipped ? 'unchanged' : `+${stats.added} / -${stats.removed} words`, 'diff-delta'));
+    if (part.verification) {
+      const v = part.verification;
+      const badgeText = v.status === 'passed' ? '✓ Verified'
+        : v.status === 'repaired' ? '↻ Self-repaired'
+        : '⚠ Check';
+      const vBadge = element('span', badgeText, `verify-badge verify-${v.status}`);
+      if (v.note) vBadge.title = v.note;
+      metaBar.append(vBadge);
+    }
+
+    const modeToggle = element('button', 'Edit text', 'btn ghost sm');
+    modeToggle.type = 'button';
+
+    const diffView = element('div', '', 'diff-preview');
+    diffView.innerHTML = wordDiff(original, part.text);
+
+    const editWrap = element('div', '', 'rev-edit-wrap');
+    editWrap.hidden = true;
+    editWrap.append(element('p', original, 'original'));
+    const label = element('label', 'Proposed text');
+    const area = element('textarea');
+    area.value = part.text;
+    area.readOnly = applied || stale || !!part.skip;
+    area.oninput = () => {
+      part.text = area.value;
+      delete part.autoSkipped;
+      diffView.innerHTML = wordDiff(original, part.text);
+    };
+    label.append(area);
+    editWrap.append(label);
+
+    modeToggle.onclick = () => {
+      const editing = editWrap.hidden;
+      editWrap.hidden = !editing;
+      diffView.hidden = editing;
+      modeToggle.textContent = editing ? 'Show diff' : 'Edit text';
+    };
+
+    const skip = element('button', '', 'btn ghost sm');
+    skip.disabled = stale || applied;
+    const update = () => {
+      skip.textContent = part.skip ? 'Use proposed text' : 'Keep original instead';
+      area.disabled = !!part.skip;
+      area.readOnly = applied || stale || !!part.skip;
+      diffView.classList.toggle('skipped', !!part.skip);
+    };
+    skip.onclick = () => { part.skip = !part.skip; update(); };
+    update();
+
+    const partActions = element('div', '', 'backup-buttons');
+    partActions.append(modeToggle, skip);
+    box.append(metaBar, diffView, editWrap, partActions);
+    return box;
+  }
+
   function renderBatchChapterRow({ ch, entry, stale, applied, complete, orphaned }, open) {
     const row = element('details', '', 'report');
     row.open = open;
-    row.append(element('summary', ch.title + ' · ' + entry.parts.length + '/' + entry.total +
+    const editedCount = entry.parts.filter(p => !p.autoSkipped).length;
+    const skippedCount = entry.parts.length - editedCount;
+    const partCountNote = skippedCount > 0
+      ? `${editedCount} edited · ${skippedCount} unchanged`
+      : `${entry.parts.length}/${entry.total}`;
+    row.append(element('summary', ch.title + ' · ' + partCountNote +
       (orphaned ? ' · chapter removed' : stale ? ' · draft changed' : applied ? ' · applied' : complete ? ' · ready to apply' : ' · in progress / resume')));
+
+    const skippedWrap = skippedCount > 0 ? element('details', '', 'plan-completed') : null;
+    if (skippedWrap) {
+      skippedWrap.append(element('summary', `${skippedCount} clean section${skippedCount === 1 ? '' : 's'} kept unchanged (no issues flagged)`));
+    }
     entry.parts.forEach((part, i) => {
-      const box = element('article');
-      const original = (entry.original || '').slice(part.start, part.end);
-      const stats = diffStats(original, part.text);
-      const metaBar = element('div', '', 'rev-part-head');
-      metaBar.append(element('b', 'Section ' + (i + 1)));
-      metaBar.append(element('span', `+${stats.added} / -${stats.removed} words`, 'diff-delta'));
-      if (part.verification) {
-        const v = part.verification;
-        const badgeText = v.status === 'passed' ? '✓ Verified'
-          : v.status === 'repaired' ? '↻ Self-repaired'
-          : '⚠ Check';
-        const vBadge = element('span', badgeText, `verify-badge verify-${v.status}`);
-        if (v.note) vBadge.title = v.note;
-        metaBar.append(vBadge);
-      }
-
-      const modeToggle = element('button', 'Edit text', 'btn ghost sm');
-      modeToggle.type = 'button';
-
-      const diffView = element('div', '', 'diff-preview');
-      diffView.innerHTML = wordDiff(original, part.text);
-
-      const editWrap = element('div', '', 'rev-edit-wrap');
-      editWrap.hidden = true;
-      editWrap.append(element('p', original, 'original'));
-      const label = element('label', 'Proposed text');
-      const area = element('textarea');
-      area.value = part.text;
-      area.readOnly = applied || stale || !!part.skip;
-      area.oninput = () => {
-        part.text = area.value;
-        diffView.innerHTML = wordDiff(original, part.text);
-      };
-      label.append(area);
-      editWrap.append(label);
-
-      modeToggle.onclick = () => {
-        const editing = editWrap.hidden;
-        editWrap.hidden = !editing;
-        diffView.hidden = editing;
-        modeToggle.textContent = editing ? 'Show diff' : 'Edit text';
-      };
-
-      const skip = element('button', '', 'btn ghost sm');
-      skip.disabled = stale || applied;
-      const update = () => {
-        skip.textContent = part.skip ? 'Use proposed text' : 'Keep original instead';
-        area.disabled = !!part.skip;
-        area.readOnly = applied || stale || !!part.skip;
-        diffView.classList.toggle('skipped', !!part.skip);
-      };
-      skip.onclick = () => { part.skip = !part.skip; update(); };
-      update();
-
-      const partActions = element('div', '', 'backup-buttons');
-      partActions.append(modeToggle, skip);
-      box.append(metaBar, diffView, editWrap, partActions);
-      row.append(box);
+      const box = renderPartBox(part, i, { entry, applied, stale });
+      if (part.autoSkipped && skippedWrap) skippedWrap.append(box);
+      else row.append(box);
     });
+    if (skippedWrap) row.append(skippedWrap);
     const footerActions = element('div', '', 'backup-buttons');
     if (!orphaned) {
       const button = element('button', applied ? 'Undo chapter revision' : 'Apply chapter', 'btn primary');
