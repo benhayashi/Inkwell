@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-editor-width="full">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -212,6 +212,7 @@
             <div class="editor-foot">
               <span id="wordcount">0 words</span><span id="saveState"></span>
               <button class="btn ghost sm" id="undoAiBtn" hidden title="Restore prose before the last accepted AI change">Undo AI change</button>
+              <button type="button" class="btn ghost sm" id="editorWidthBtn" aria-pressed="true" title="Toggle between full available width and fixed reading column">Full width</button>
               <button class="btn ghost sm" id="focusBtn" title="Distraction-free writing (Ctrl+Shift+F)">Focus</button>
               <button class="btn ghost sm" id="saveChapter">Save chapter</button>
             </div>
@@ -704,6 +705,7 @@
         <h3>Editor</h3>
         <div class="setrow slider"><span>Font size</span><input type="range" id="set-fs" min="14" max="26" step="1"><output id="out-fs"></output></div>
         <div class="setrow slider"><span>Line height</span><input type="range" id="set-lh" min="1.3" max="2.2" step="0.02"><output id="out-lh"></output></div>
+        <label class="setcheck"><input type="checkbox" id="set-fullwidth"> Expand editor text to full available width</label>
         <div class="setrow slider"><span>Line width <em>(characters)</em></span><input type="range" id="set-measure" min="45" max="135" step="1"><output id="out-measure"></output></div>
         <label class="setcheck"><input type="checkbox" id="set-spell"> Spellcheck while writing</label>
       </section>

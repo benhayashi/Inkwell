@@ -246,15 +246,28 @@ async function loadSettings() {
   applySettings();
 }
 
+function syncEditorWidthBtn(fullWidth) {
+  const btn = $('editorWidthBtn');
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', fullWidth ? 'true' : 'false');
+  const m = state.settings?.editor?.measure || 72;
+  btn.title = fullWidth
+    ? `Switch to ${m}-character reading column`
+    : 'Expand editor to full available width';
+}
+
 // Editor preferences are pure CSS custom properties.
 function applySettings() {
   const e = state.settings?.editor;
   if (!e) return;
   document.documentElement.dataset.theme = state.settings?.appearance?.theme || 'inkwell';
   const r = document.documentElement.style;
+  const fullWidth = e.fullWidth !== false;
   r.setProperty('--ed-size', e.fontSize + 'px');
   r.setProperty('--ed-lh', e.lineHeight);
   r.setProperty('--ed-measure', e.measure);
+  document.documentElement.dataset.editorWidth = fullWidth ? 'full' : 'measure';
+  syncEditorWidthBtn(fullWidth);
   $('editor').spellcheck = !!e.spellcheck;
 }
 
@@ -282,6 +295,7 @@ function openSettings() {
   $('set-bible').checked = s.context.includeBible;
   $('set-summary').checked = s.context.includeSummary;
   $('set-autosummary').checked = s.context.autoSummary;
+  $('set-fullwidth').checked = s.editor.fullWidth !== false;
   $('set-spell').checked = s.editor.spellcheck;
   $('set-model').value = s.defaultModel || state.model;
   renderThemePicker(s.appearance?.theme || 'inkwell');
@@ -611,6 +625,7 @@ function collectSettings() {
   s.context.includeBible = $('set-bible').checked;
   s.context.includeSummary = $('set-summary').checked;
   s.context.autoSummary = $('set-autosummary').checked;
+  s.editor.fullWidth = $('set-fullwidth').checked;
   s.editor.spellcheck = $('set-spell').checked;
   s.defaultModel = $('set-model').value || s.defaultModel;
   s.voice = {
@@ -3219,7 +3234,7 @@ function wire() {
     toast('Removed.', 'ok');
   };
   $('settingsModal').addEventListener('close', () => {
-    document.documentElement.dataset.theme = state.settings?.appearance?.theme || 'inkwell';
+    applySettings();
   });
   // live-preview every slider as it moves
   for (const [input, output, group, key, fmt] of SET_FIELDS) {
@@ -3229,10 +3244,22 @@ function wire() {
         const r = document.documentElement.style;
         if (key === 'fontSize') r.setProperty('--ed-size', e.target.value + 'px');
         if (key === 'lineHeight') r.setProperty('--ed-lh', e.target.value);
-        if (key === 'measure') r.setProperty('--ed-measure', e.target.value);
+        if (key === 'measure') {
+          r.setProperty('--ed-measure', e.target.value);
+          if ($('set-fullwidth').checked) {
+            $('set-fullwidth').checked = false;
+            document.documentElement.dataset.editorWidth = 'measure';
+            syncEditorWidthBtn(false);
+          }
+        }
       }
     });
   }
+  $('set-fullwidth').addEventListener('change', (e) => {
+    const full = e.target.checked;
+    document.documentElement.dataset.editorWidth = full ? 'full' : 'measure';
+    syncEditorWidthBtn(full);
+  });
   $('set-spell').addEventListener('change', (e) => ($('editor').spellcheck = e.target.checked));
 
   // library + sidebar
@@ -3504,6 +3531,20 @@ function wire() {
   $('writeOpenBibleBtn').onclick = () => go('bible');
   $('focusBtn').onclick = () => toggleFocusMode(true);
   $('exitFocusBtn').onclick = () => toggleFocusMode(false);
+  $('editorWidthBtn').onclick = async () => {
+    if (!state.settings?.editor) return;
+    const prev = state.settings.editor.fullWidth !== false;
+    state.settings.editor.fullWidth = !prev;
+    applySettings();
+    try {
+      state.settings = await api('/settings', { method: 'PUT', body: state.settings });
+      applySettings();
+    } catch (e) {
+      state.settings.editor.fullWidth = prev;
+      applySettings();
+      toast('Could not save editor width: ' + e.message, 'err');
+    }
+  };
   $('undoAiBtn').onclick = undoLastAi;
 
   // bible

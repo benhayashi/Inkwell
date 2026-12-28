@@ -23,6 +23,7 @@ import {
   verifyRevisionMessages,
 } from '../lib/agents.js';
 import { buildWriteMessages } from '../lib/context.js';
+import { DEFAULT_SETTINGS } from '../lib/store.js';
 import { resolveAutoThink, taskFor } from '../lib/workflow.js';
 import { budget } from '../public/budget.js';
 import { diffStats, wordDiff } from '../public/diff.js';
@@ -952,4 +953,39 @@ test('editorial cleanup lifecycle handles post-apply resolution, undo, pruning, 
   assert.equal(book.review.chapters, undefined);
   assert.equal(book.review.brief, 'Keep voice tight.');
   assert.deepEqual(book.review.memory, memSnapshot);
+});
+
+test('editor fullWidth defaults to true and merges cleanly with legacy settings.json', async (t) => {
+  assert.equal(DEFAULT_SETTINGS.editor.fullWidth, true);
+
+  const appPort = await freePort();
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'inkwell-width-'));
+  const booksDir = path.join(tempRoot, 'books');
+  await fs.mkdir(booksDir, { recursive: true });
+  await fs.writeFile(path.join(tempRoot, 'settings.json'), JSON.stringify({ editor: { measure: 84 } }));
+
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: path.resolve('.'),
+    env: { ...process.env, PORT: String(appPort), INKWELL_HOST: '127.0.0.1', INKWELL_BOOKS: booksDir },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    child.kill();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  const base = `http://127.0.0.1:${appPort}`;
+  await waitFor(`${base}/api/settings`, child);
+
+  const initial = await (await fetch(`${base}/api/settings`)).json();
+  assert.equal(initial.editor.fullWidth, true);
+  assert.equal(initial.editor.measure, 84);
+
+  const updated = await (await fetch(`${base}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...initial, editor: { ...initial.editor, fullWidth: false } }),
+  })).json();
+  assert.equal(updated.editor.fullWidth, false);
+  assert.equal(updated.editor.measure, 84);
 });
