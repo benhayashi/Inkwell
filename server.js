@@ -1,9 +1,11 @@
 import { editorialMessages, memoryResult, memorySchema, outlineSchema } from './lib/editor.js';
 import {
-  reviewSectionSchema, agentPassSchema, multiLensPassSchema, revisionPlanSchema, revisionPlanSchemaFor, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema, bibleEditSchema, nextDirectionsSchema, chapterSplitSchema,
-  agentPassMessages, multiLensPassMessages, revisionPlanMessages, verifyRevisionMessages, critiquePassageMessages, chapterBeatsMessages, bibleEditMessages, nextDirectionsMessages, chapterSplitMessages,
-  validateAgentPass, validateMultiLensPass, validateRevisionPlan, validateVerification, validateCritique, validateChapterBeats, validateBibleEdit, validateNextDirections, validateChapterSplit,
+  reviewSectionSchema, agentPassSchema, multiLensPassSchema, revisionPlanSchema, revisionPlanSchemaFor, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema, bibleEditSchema, chapterCardsSchema, nextDirectionsSchema, chapterSplitSchema,
+  agentPassMessages, multiLensPassMessages, revisionPlanMessages, verifyRevisionMessages, critiquePassageMessages, chapterBeatsMessages, bibleEditMessages, chapterCardsMessages, nextDirectionsMessages, chapterSplitMessages,
+  validateAgentPass, validateMultiLensPass, validateRevisionPlan, validateVerification, validateCritique, validateChapterBeats, validateBibleEdit, validateChapterCards, validateNextDirections, validateChapterSplit,
 } from './lib/agents.js';
+import { classifyModel, MODEL_CATEGORIES } from './lib/model-advisor.js';
+import { clearPerfLogs, formatDiagnosticMarkdown, getLogPath, readPerfEntries, recordPerf, summarizePerf } from './lib/telemetry.js';
 import { budget, estimatedTokens } from './public/budget.js';
 import { sections as splitSections } from './public/review.js';
 import { backup, restore } from './lib/backup.js';
@@ -137,12 +139,35 @@ async function P(req, requested) {
     return providerFor(model, settings);
   }
   async function call(method, args) {
+    const startMs = Date.now();
+    const promptChars = (args.messages || []).reduce((n, m) => n + (m.content || '').length, 0);
     const prepared = await prepareCall(settings, task, {
       ...args,
       preferLowThink: args.preferLowThink ?? (req.path === '/api/write/critique' || (req.path === '/api/write' && task === 'refine')),
+      onStats: (st) => {
+        args.onStats?.(st);
+        recordPerf({
+          route: req.path, task, model: prepared.model, status: st?.reason === 'length' ? 'truncated' : 'ok',
+          reason: st?.reason, think: prepared.think, hasThinking: st?.hasThinking,
+          numCtx: prepared.options?.num_ctx, numPredict: prepared.options?.num_predict,
+          promptChars, estInputTokens: Math.ceil(promptChars / 3.5),
+          inputTokens: st?.input, generatedTokens: st?.generated,
+          loadMs: st?.loadMs, promptEvalMs: st?.promptEvalMs, evalMs: st?.evalMs,
+          totalMs: st?.totalMs ?? (Date.now() - startMs), genTokPerSec: st?.rate, promptTokPerSec: st?.promptRate,
+        });
+      },
     });
     delete prepared._disableThink;
-    return ollama[method](prepared);
+    try {
+      return await ollama[method](prepared);
+    } catch (err) {
+      recordPerf({
+        route: req.path, task, model: prepared.model, status: 'error',
+        think: prepared.think, numCtx: prepared.options?.num_ctx, numPredict: prepared.options?.num_predict,
+        promptChars, totalMs: Date.now() - startMs, error: err?.message,
+      });
+      throw err;
+    }
   }
   return {
     chatOnce: args => call('chatOnce', args),
@@ -150,9 +175,14 @@ async function P(req, requested) {
   };
 }
 
-async function runEditorialCall(settings, task, { model, messages, format, options, signal, preferNoThink = false, preferLowThink = false }) {
+async function runEditorialCall(settings, task, { model, messages, format, options, signal, preferNoThink = false, preferLowThink = false, route = '' }) {
   const limits = budget(settings, task, model);
+  const startMs = Date.now();
+  const promptText = (messages || []).map(m => m.content || '').join('\n');
+  const promptChars = promptText.length;
+  const estInputTokens = estimatedTokens(promptText);
   let stats = null;
+  let retriedNoThink = false;
   const { _disableThink, ...callArgs } = await prepareCall(settings, task, {
     model: limits.model,
     messages,
@@ -179,6 +209,7 @@ async function runEditorialCall(settings, task, { model, messages, format, optio
     && (_disableThink !== undefined || stats?.hasThinking);
 
   if ((err || isTruncated()) && canRetryNoThink) {
+    retriedNoThink = true;
     const prevStats = stats;
     const prevErr = err;
     stats = null;
@@ -194,6 +225,30 @@ async function runEditorialCall(settings, task, { model, messages, format, optio
       }
     }
   }
+
+  recordPerf({
+    route: route || task,
+    task,
+    model: limits.model,
+    status: err ? 'error' : isTruncated() ? 'truncated' : 'ok',
+    reason: stats?.reason,
+    think: retriedNoThink ? (_disableThink !== undefined ? _disableThink : false) : callArgs.think,
+    retriedNoThink,
+    hasThinking: stats?.hasThinking,
+    numCtx: callArgs.options?.num_ctx ?? limits.context,
+    numPredict: callArgs.options?.num_predict ?? limits.output,
+    promptChars,
+    estInputTokens,
+    inputTokens: stats?.input,
+    generatedTokens: stats?.generated,
+    loadMs: stats?.loadMs,
+    promptEvalMs: stats?.promptEvalMs,
+    evalMs: stats?.evalMs,
+    totalMs: stats?.totalMs ?? (Date.now() - startMs),
+    genTokPerSec: stats?.rate,
+    promptTokPerSec: stats?.promptRate,
+    error: err?.message,
+  });
 
   if (err) {
     const errWithStatus = err;
@@ -215,6 +270,58 @@ async function runEditorialCall(settings, task, { model, messages, format, optio
 
 app.post('/api/models/inspect', asyncH(async (req, res) => {
   res.json(await modelDetails(req.body?.model));
+}));
+
+app.get('/api/models/categories', (_req, res) => res.json({ categories: MODEL_CATEGORIES }));
+
+app.post('/api/models/recommend', asyncH(async (req, res) => {
+  const { model, categoryOverride } = req.body || {};
+  let details = {};
+  let metaItem = null;
+  if (model && localModel(model)) {
+    details = await modelDetails(model).catch(() => ({}));
+    const listed = await listRunners().catch(() => ({ models: [] }));
+    metaItem = (listed.models || []).find(m => m.name === model) || null;
+  }
+  res.json(classifyModel({
+    name: model || '',
+    parameterSize: metaItem?.parameterSize || '',
+    family: details.family || metaItem?.family || '',
+    maximum: details.maximum || metaItem?.context || null,
+    thinking: details.thinking || [],
+    defaultThink: details.defaultThink || '',
+    sizeBytes: metaItem?.size || 0,
+    loadedContext: details.loadedContext || null,
+    vram: details.vram || null,
+    categoryOverride: categoryOverride && categoryOverride !== 'auto' ? categoryOverride : '',
+  }));
+}));
+
+app.get('/api/logs/summary', asyncH(async (req, res) => {
+  const entries = await readPerfEntries(req.query.limit || 200);
+  res.json({ ...summarizePerf(entries), logPath: getLogPath() });
+}));
+
+app.get('/api/logs/export', asyncH(async (req, res) => {
+  const format = String(req.query.format || 'markdown').toLowerCase();
+  const entries = await readPerfEntries(req.query.limit || 200);
+  res.set('Cache-Control', 'no-store');
+  if (format === 'jsonl') {
+    res.type('application/x-ndjson').attachment('inkwell-perf-log.jsonl');
+    return res.send(entries.map(e => JSON.stringify(e)).join('\n') + (entries.length ? '\n' : ''));
+  }
+  if (format === 'json') {
+    return res.attachment('inkwell-perf-log.json').json({ logPath: getLogPath(), summary: summarizePerf(entries), entries });
+  }
+  const settings = await store.getSettings();
+  const listed = await listRunners().catch(() => ({ models: [] }));
+  const md = formatDiagnosticMarkdown({ entries, settings, models: listed.models || [], ollamaHost: OLLAMA_HOST });
+  res.type('text/markdown; charset=utf-8').attachment('inkwell-ai-diagnostics.md').send(md);
+}));
+
+app.delete('/api/logs', asyncH(async (_req, res) => {
+  await clearPerfLogs();
+  res.json({ ok: true });
 }));
 
 app.post('/api/models/sample', asyncH(async (req, res) => {
@@ -316,6 +423,7 @@ for (const mode of ['memory', 'revise', 'outline-facts']) {
     const controller = new AbortController();
     res.once('close', () => controller.abort());
     const answer = await runEditorialCall(settings, task, {
+      route: '/api/review/' + mode,
       model: limits.model,
       messages,
       signal: controller.signal,
@@ -356,6 +464,7 @@ app.post('/api/review/section', asyncH(async (req, res) => {
     { role: 'user', content: context + '\n\nMANUSCRIPT SECTION\n' + passage },
   ];
   const text = await runEditorialCall(settings, 'review', {
+    route: '/api/review/section',
     model: limits.model,
     messages,
     format: reviewSectionSchema,
@@ -384,6 +493,7 @@ app.post('/api/review/agent-pass', asyncH(async (req, res) => {
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   const answer = await runEditorialCall(settings, 'review', {
+    route: '/api/review/agent-pass',
     model: limits.model,
     messages,
     format: agentPassSchema,
@@ -407,6 +517,7 @@ app.post('/api/review/agent-batch', asyncH(async (req, res) => {
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   const answer = await runEditorialCall(settings, 'review', {
+    route: '/api/review/agent-batch',
     model: limits.model,
     messages,
     format: multiLensPassSchema,
@@ -432,6 +543,7 @@ app.post('/api/review/plan-revisions', asyncH(async (req, res) => {
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   const answer = await runEditorialCall(settings, 'review', {
+    route: '/api/review/plan-revisions',
     model: limits.model,
     messages,
     format: revisionPlanSchemaFor(cap),
@@ -456,6 +568,7 @@ app.post('/api/review/verify', asyncH(async (req, res) => {
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   const answer = await runEditorialCall(settings, 'review', {
+    route: '/api/review/verify',
     model: limits.model,
     messages,
     format: verifyRevisionSchema,
@@ -485,6 +598,7 @@ app.post('/api/bible/ai-edit', asyncH(async (req, res) => {
     });
   } else {
     answer = await runEditorialCall(settings, 'review', {
+      route: '/api/bible/ai-edit',
       model: limits.model,
       messages,
       format: bibleEditSchema,
@@ -494,6 +608,37 @@ app.post('/api/bible/ai-edit', asyncH(async (req, res) => {
     });
   }
   res.json(validateBibleEdit(parseJsonLoose(answer), bible));
+}));
+
+app.post('/api/bible/extract-chapter-cards', asyncH(async (req, res) => {
+  const { model, meta, bible, chapter, passage } = req.body || {};
+  const settings = await store.getSettings();
+  const limits = budget(settings, 'review', model);
+  const messages = chapterCardsMessages({ meta, bible, chapter, passage });
+  const size = estimatedTokens(messages.map(m => m.content).join('\n'));
+  if (!isCloudModel(limits.model) && size + 512 + limits.output > limits.context) {
+    return res.status(400).json({ error: 'Chapter passage too large for card extraction. Use smaller sections or raise Review context in Settings.' });
+  }
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  let answer;
+  if (isCloudModel(limits.model)) {
+    answer = await (await P(req, model)).chatOnce({
+      model, messages, format: 'json', signal: controller.signal,
+      options: { ...await planOptions(), temperature: 0.15 },
+    });
+  } else {
+    answer = await runEditorialCall(settings, 'review', {
+      route: '/api/bible/extract-chapter-cards',
+      model: limits.model,
+      messages,
+      format: chapterCardsSchema,
+      signal: controller.signal,
+      options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.15 },
+      preferNoThink: true,
+    });
+  }
+  res.json(validateChapterCards(parseJsonLoose(answer)));
 }));
 
 app.post('/api/write/critique', asyncH(async (req, res) => {
@@ -526,6 +671,7 @@ app.post('/api/write/directions', asyncH(async (req, res) => {
     });
   } else {
     answer = await runEditorialCall(settings, 'review', {
+      route: '/api/write/directions',
       model: limits.model,
       messages,
       format: nextDirectionsSchema,
@@ -555,6 +701,7 @@ app.post('/api/plan/split-chapter', asyncH(async (req, res) => {
     });
   } else {
     answer = await runEditorialCall(settings, 'review', {
+      route: '/api/plan/split-chapter',
       model: limits.model,
       messages,
       format: chapterSplitSchema,
@@ -981,7 +1128,7 @@ app.post('/api/summary', asyncH(async (req, res) => {
 // ---- Writing (streaming) ----
 // Assembles the 3-layer context, streams Ollama's NDJSON straight to the browser.
 app.post('/api/write', asyncH(async (req, res) => {
-  const { model, meta, bible, chapter, priorText, followingText, selection, instruction, action, notes, previousAttempt, memoryDigest, pinnedEntities } = req.body || {};
+  const { model, meta, bible, chapter, priorText, followingText, selection, instruction, action, notes, previousAttempt, memoryDigest, pinnedEntities, chapterId, outlineChapters, contextGraphPrompt } = req.body || {};
   // Generation + context knobs come from settings.json unless the client overrides.
   const settings = await store.getSettings();
   const writeTask = taskFor('/api/write', action);
@@ -999,7 +1146,7 @@ app.post('/api/write', asyncH(async (req, res) => {
       meta, bible: bible || {}, chapter, priorText, followingText, selection, instruction, action,
       notes, previousAttempt,
       localWords: ctx.localWords, includeBible: ctx.includeBible, includeSummary: ctx.includeSummary,
-      memoryDigest, pinnedEntities,
+      memoryDigest, pinnedEntities, chapterId, outlineChapters, contextGraphPrompt,
     }),
   ];
   const body = await (await P(req, model)).chatStream({ model, messages, options });

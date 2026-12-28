@@ -12,6 +12,7 @@ import {
   agentPassMessages,
   bibleEditMessages,
   chapterBeatsMessages,
+  chapterCardsMessages,
   chapterSplitMessages,
   critiquePassageMessages,
   multiLensPassMessages,
@@ -20,6 +21,7 @@ import {
   validateAgentPass,
   validateBibleEdit,
   validateChapterBeats,
+  validateChapterCards,
   validateChapterSplit,
   validateCritique,
   validateMultiLensPass,
@@ -29,7 +31,9 @@ import {
   verifyRevisionMessages,
 } from '../lib/agents.js';
 import { buildWriteMessages } from '../lib/context.js';
+import { classifyModel, MODEL_CATEGORIES } from '../lib/model-advisor.js';
 import { DEFAULT_SETTINGS } from '../lib/store.js';
+import { clearPerfLogs, formatDiagnosticMarkdown, readPerfEntries, recordPerf, summarizePerf } from '../lib/telemetry.js';
 import { resolveAutoThink, taskFor } from '../lib/workflow.js';
 import { budget, estimatedTokens } from '../public/budget.js';
 import {
@@ -39,6 +43,12 @@ import {
   semanticSections,
   splitIntoSceneBlocks,
 } from '../public/chunker.js';
+import {
+  buildStoryGraphModel,
+  compileMachineContext,
+  mergeChapterCards,
+  resolveBibleAtChapter,
+} from '../public/story-graph.js';
 import { diffStats, wordDiff } from '../public/diff.js';
 import {
   buildMemory,
@@ -1249,4 +1259,228 @@ test('semantic multi-grain chunking, cross-chapter packing, lens batching, targe
   assert.equal(writeRes.status, 200);
   await writeRes.text();
   assert.equal(lastWritePredict, 4096);
+});
+
+test('rich context cards, per-chapter evolution graph, model advisor, and diagnostic logs work end-to-end', async (t) => {
+  // 1. resolveBibleAtChapter tracks chronological ages, body/mental changes, locations, and evolving relationships.
+  const chapters = [
+    { id: 'c1', title: 'Dock', summary: 'Mara meets Iven.', content: 'Mara met Iven at the Harbor.' },
+    { id: 'c2', title: 'Storm', summary: 'Mara injured.', content: 'Mara sheltered at the Harbor.' },
+    { id: 'c3', title: 'Dawn', summary: 'They reconcile.', content: 'Mara and Iven trust each other.' },
+  ];
+  const bible = {
+    characters: [
+      {
+        name: 'Mara', role: 'protagonist', age: '26', birthYear: 'Year 974',
+        body: 'dark braid', mental: 'guarded', look: 'red boots',
+        relationships: [{ target: 'Iven', type: 'stranger', note: 'First meeting' }],
+        chapterStates: {
+          c2: { age: '27', location: 'Harbor', bodyChange: 'scarred palm', mentalShift: 'determined' },
+          c3: { relationships: [{ target: 'Iven', type: 'love', note: 'Confessed on the pier' }] },
+        },
+      },
+      { name: 'Iven', role: 'supporting', age: '29', body: 'tall', mental: 'calm', relationships: [] },
+    ],
+    locations: [
+      { name: 'Harbor', type: 'Port', features: 'salt fog, iron bollards', history: 'Old smuggling wharf', rules: 'Curfew at dusk', links: [{ target: 'Mara', type: 'home' }], chapterStates: { c2: { status: 'flooded' } } },
+    ],
+    themeLinks: [
+      { id: 'theme:memory', name: 'Memory vs Truth', category: 'Theme', color: 'gold', motif: 'Cracked compass', statement: 'Maps erase memory.', linkedEntities: ['Mara', 'Harbor'], linkedChapters: ['c1', 'c3'], chapterNotes: { c3: 'Mara keeps the truth.' } },
+    ],
+  };
+
+  const atC1 = resolveBibleAtChapter(bible, chapters, 'c1');
+  assert.equal(atC1.characters[0].effectiveAge, '26');
+  assert.equal(atC1.characters[0].effectiveRelationships[0].type, 'stranger');
+
+  const atC3 = resolveBibleAtChapter(bible, chapters, 'c3');
+  assert.equal(atC3.characters[0].effectiveAge, '27');
+  assert.equal(atC3.characters[0].effectiveLocation, 'Harbor');
+  assert.deepEqual(atC3.characters[0].bodyNotes, ['dark braid', 'scarred palm']);
+  assert.equal(atC3.characters[0].effectiveRelationships[0].type, 'love');
+  assert.equal(atC3.characters[0].effectiveRelationships[0].evolved, true);
+  assert.equal(atC3.locations[0].effectiveStatus, 'flooded');
+
+  // 2. buildStoryGraphModel emits typed character, location, and theme-link nodes + edges.
+  const graph = buildStoryGraphModel({ bible, outline: { chapters } }, 'c3');
+  assert.equal(graph.nodes.length, 4);
+  assert.ok(graph.edges.some(e => e.label === 'love' && e.evolved === true));
+  assert.ok(graph.edges.some(e => e.kind === 'theme' && e.label === 'Theme'));
+
+  // 3. mergeChapterCards preserves look & prior chapterStates and stays idempotent.
+  const extracted = {
+    summary: 'New ally introduced.',
+    characters: [{ name: 'mara', age: '28', body: 'dark braid', relationships: [{ target: 'Nia', type: 'mom', note: 'Reunited' }] }],
+    locations: [{ name: 'Lighthouse', type: 'Tower', features: 'spiral stair', status: 'lit', links: [{ target: 'Harbor', type: 'overlooks' }] }],
+    themeLinks: [{ name: 'Memory vs Truth', category: 'Theme', linkedEntities: ['Nia'], chapterNote: 'Passed to daughter.' }],
+  };
+  const m1 = mergeChapterCards(bible, extracted, 'c3', 'Dawn');
+  assert.equal(m1.bible.characters[0].look, 'red boots');
+  assert.equal(m1.bible.characters[0].chapterStates.c2.bodyChange, 'scarred palm');
+  assert.ok(m1.bible.characters[0].relationships.some(r => r.target === 'Nia' && r.type === 'mom'));
+  assert.ok(m1.bible.locations.some(l => l.name === 'Lighthouse'));
+  const m2 = mergeChapterCards(m1.bible, extracted, 'c3', 'Dawn');
+  assert.equal(m2.bible.locations.length, m1.bible.locations.length);
+
+  // 4. compileMachineContext + buildWriteMessages emit # CONTEXT GRAPH (JSON) for rich bibles.
+  const compiled = compileMachineContext({ bible: m1.bible, outline: { chapters } }, 'c3', { localText: 'Mara held the compass.' });
+  assert.equal(compiled.packet.schema, 'inkwell.context/1');
+  assert.ok(compiled.tokens.total > 0);
+  const prompt = buildWriteMessages({
+    meta: { title: 'Fog', pov: 'Third', tense: 'Past' },
+    bible: m1.bible,
+    chapter: chapters[2],
+    chapterId: 'c3',
+    outlineChapters: chapters,
+    priorText: 'Mara looked at Iven.',
+    action: 'continue',
+    includeBible: true,
+    includeSummary: true,
+  })[0].content;
+  assert.match(prompt, /# CONTEXT GRAPH \(JSON\)/);
+  assert.match(prompt, /"type":"love"/);
+  assert.match(prompt, /Memory vs Truth/);
+
+  // 5. validateBibleEdit preserves rich fields & themeLinks when AI edits Story Bible text.
+  const edited = validateBibleEdit({
+    summary: 'Updated desc.',
+    characters: [{ name: 'Mara', role: 'protagonist', description: 'Cartographer.', arc: 'Acceptance' }],
+    locations: [{ name: 'Harbor', description: 'Busy port.' }],
+    themes: ['Memory'],
+    timeline: [],
+    tone: 'Crisp',
+    styleGuide: '',
+    runningSummary: '',
+  }, m1.bible);
+  assert.equal(edited.bible.characters[0].age, '26');
+  assert.equal(edited.bible.characters[0].look, 'red boots');
+  assert.equal(edited.bible.locations[0].type, 'Port');
+  assert.equal(edited.bible.themeLinks.length, 1);
+
+  // 6. Model capability advisor classifies gemma4:26b, llama3:8b, and qwen4:latest accurately.
+  assert.ok(MODEL_CATEGORIES.length >= 5);
+  const gemma = classifyModel({ name: 'gemma4:26b', parameterSize: '26B', family: 'gemma4', maximum: 131072 });
+  assert.equal(gemma.categoryId, 'heavy');
+  assert.equal(gemma.recommended.chunkMode, 'adaptive');
+  assert.equal(gemma.recommended.batchLenses, true);
+  assert.equal(gemma.recommended.grains.macro, 3600);
+  assert.equal(gemma.recommended.grains.micro, 1000);
+  assert.equal(gemma.recommended.profiles.review.context, 32768);
+
+  const small = classifyModel({ name: 'llama3:8b', parameterSize: '8B', family: 'llama', maximum: 8192 });
+  assert.equal(small.categoryId, 'compact');
+  assert.equal(small.recommended.chunkMode, 'fine');
+  assert.equal(small.recommended.batchLenses, false);
+  assert.equal(small.recommended.profiles.review.context, 8192);
+
+  const qwen = classifyModel({ name: 'qwen4:latest', thinking: [false, 'off', 'low', 'high'], defaultThink: 'high' });
+  assert.equal(qwen.isReasoning, true);
+  assert.equal(qwen.categoryId, 'reasoning');
+
+  const forced = classifyModel({ name: 'custom-model', categoryOverride: 'heavy' });
+  assert.equal(forced.categoryId, 'heavy');
+
+  // 7. Telemetry strictly sanitizes secrets/prose, writes JSONL to temp logs dir, summarizes, exports Markdown, and clears.
+  const origBooks = process.env.INKWELL_BOOKS;
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'inkwell-diag-'));
+  process.env.INKWELL_BOOKS = path.join(tempRoot, 'books');
+  await clearPerfLogs();
+  t.after(async () => {
+    await clearPerfLogs();
+    if (origBooks === undefined) delete process.env.INKWELL_BOOKS;
+    else process.env.INKWELL_BOOKS = origBooks;
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+  const rec = recordPerf({
+    route: '/api/review/agent-batch',
+    task: 'review',
+    model: 'gemma4:26b',
+    status: 'truncated',
+    reason: 'length',
+    inputTokens: 1200,
+    generatedTokens: 4096,
+    loadMs: 3200,
+    genTokPerSec: 38.4,
+    promptTokPerSec: 18.2,
+    prompt: 'SECRET_MANUSCRIPT_PROSE',
+    thinking: 'SECRET_THOUGHT',
+    apiKey: 'SECRET_KEY',
+  });
+  assert.equal(rec.prompt, undefined);
+  assert.equal(rec.thinking, undefined);
+  assert.equal(rec.apiKey, undefined);
+  await new Promise(r => setTimeout(r, 80));
+  const entries = await readPerfEntries(50);
+  assert.equal(entries.length, 1);
+  const sum = summarizePerf(entries);
+  assert.equal(sum.truncations, 1);
+  assert.ok(sum.flags.length >= 2);
+  const md = formatDiagnosticMarkdown({ entries, settings: { cloud: { apiKey: 'NEVER_LEAK' } }, models: [{ name: 'gemma4:26b' }], ollamaHost: 'http://127.0.0.1:11434' });
+  assert.doesNotMatch(md, /NEVER_LEAK|SECRET_MANUSCRIPT_PROSE|SECRET_KEY/);
+  assert.match(md, /gemma4:26b/);
+
+  // 8. HTTP boundary tests for extract-chapter-cards, model advisor, and diagnostic log endpoints.
+  assert.equal(taskFor('/api/bible/extract-chapter-cards'), 'review');
+  assert.ok(chapterCardsMessages({ meta: { title: 'Fog' }, bible, chapter: chapters[0], passage: 'Mara stood on the dock.' }).length === 2);
+  assert.equal(validateChapterCards(extracted).locations[0].name, 'Lighthouse');
+
+  const stubPort = await freePort();
+  const appPort = await freePort();
+  const stub = http.createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'gemma4:26b', details: { family: 'gemma4', parameter_size: '26B' } }] }));
+    if (req.url === '/api/show') return res.end(JSON.stringify({ capabilities: ['completion'], model_info: { 'general.architecture': 'gemma4', 'gemma4.context_length': 131072 } }));
+    if (req.url === '/api/ps') return res.end(JSON.stringify({ models: [] }));
+    for await (const _ of req) {}
+    return res.end(JSON.stringify({
+      message: { role: 'assistant', content: JSON.stringify(extracted) },
+      done_reason: 'stop',
+      prompt_eval_count: 100,
+      eval_count: 80,
+      prompt_eval_duration: 1e9,
+      eval_duration: 2e9,
+      total_duration: 3e9,
+    }));
+  });
+  await new Promise(resolve => stub.listen(stubPort, '127.0.0.1', resolve));
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: path.resolve('.'),
+    env: { ...process.env, PORT: String(appPort), INKWELL_HOST: '127.0.0.1', OLLAMA_HOST: `http://127.0.0.1:${stubPort}`, INKWELL_BOOKS: path.join(tempRoot, 'books') },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => { child.kill(); stub.close(); });
+  const base = `http://127.0.0.1:${appPort}`;
+  await waitFor(`${base}/api/models/categories`, child);
+
+  const cats = await (await fetch(`${base}/api/models/categories`)).json();
+  assert.ok(cats.categories.some(c => c.id === 'heavy'));
+
+  const adv = await (await fetch(`${base}/api/models/recommend`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gemma4:26b' }),
+  })).json();
+  assert.equal(adv.categoryId, 'heavy');
+  assert.equal(adv.recommended.chunkTokens, 3200);
+
+  const cardRes = await fetch(`${base}/api/bible/extract-chapter-cards`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gemma4:26b', meta: { title: 'Fog' }, bible, chapter: chapters[2], passage: 'Mara reached the Lighthouse.' }),
+  });
+  assert.equal(cardRes.status, 200, await cardRes.clone().text());
+  assert.equal((await cardRes.json()).locations[0].name, 'Lighthouse');
+
+  const logSum = await (await fetch(`${base}/api/logs/summary`)).json();
+  assert.ok(logSum.totalEntries >= 1);
+
+  const logMd = await fetch(`${base}/api/logs/export?format=markdown`);
+  assert.equal(logMd.status, 200);
+  assert.match(await logMd.text(), /Inkwell AI Performance Diagnostics/);
+
+  const logJsonl = await fetch(`${base}/api/logs/export?format=jsonl`);
+  assert.equal(logJsonl.status, 200);
+  assert.match(await logJsonl.text(), /extract-chapter-cards/);
+
+  const delRes = await fetch(`${base}/api/logs`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+  assert.equal((await (await fetch(`${base}/api/logs/summary`)).json()).totalEntries, 0);
 });

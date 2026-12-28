@@ -7,12 +7,103 @@ const gib = value => (value / 1024 ** 3).toFixed(1) + ' GiB';
 
 export function setupProfiles({ api, state, currentChapter, toast, flush }) {
   const rows = new Map();
+  let lastRecommendation = null;
   $('resetProfiles').onclick = () => {
     for (const row of rows.values()) {
       row.reset();
       row.box.open = false;
     }
   };
+
+  async function refreshAdvisor() {
+    const catEl = $('advisorCategory');
+    const ratEl = $('advisorRationale');
+    const sumEl = $('advisorSummary');
+    if (!catEl || !ratEl || !sumEl) return;
+    const model = $('set-model')?.value || state.model || '';
+    const override = catEl.value || 'auto';
+    ratEl.textContent = 'Analyzing model capabilities…';
+    sumEl.textContent = '';
+    try {
+      const rec = await api('/models/recommend', {
+        method: 'POST',
+        body: { model, categoryOverride: override },
+      });
+      lastRecommendation = rec;
+      ratEl.textContent = rec.rationale;
+      const g = rec.recommended?.grains || {};
+      sumEl.textContent = `Recommended: chunk mode "${rec.recommended.chunkMode}" · section ${nf(rec.recommended.chunkTokens)} tok · grains (memory ${nf(g.memory)} / macro ${nf(g.macro)} / scene ${nf(g.scene)} / craft ${nf(g.micro)}) · batched lenses ${rec.recommended.batchLenses ? 'ON' : 'OFF'} · targeted edits ON`;
+    } catch (e) {
+      ratEl.textContent = 'Could not analyze model: ' + e.message;
+    }
+  }
+
+  async function refreshDiagnostics() {
+    const sumEl = $('diagSummary');
+    if (!sumEl) return;
+    try {
+      const info = await api('/logs/summary');
+      const bits = [
+        `${nf(info.totalEntries)} calls logged`,
+        `${info.truncations} truncated`,
+        `${info.errors} errors`,
+        info.avgGenTokPerSec ? `${info.avgGenTokPerSec} avg tok/s` : '',
+        info.avgPromptTokPerSec ? `${info.avgPromptTokPerSec} prompt tok/s` : '',
+      ].filter(Boolean);
+      const flagsText = info.flags?.length ? ' · Flags: ' + info.flags.join(' | ') : '';
+      sumEl.textContent = `${bits.join(' · ')} · File: ${info.logPath}${flagsText}`;
+    } catch (e) {
+      sumEl.textContent = 'Diagnostics unavailable: ' + e.message;
+    }
+  }
+
+  if ($('advisorCategory')) {
+    $('advisorCategory').onchange = () => {
+      state.settings.modelAdvisor = { category: $('advisorCategory').value };
+      refreshAdvisor();
+    };
+  }
+  if ($('advisorApplyBtn')) {
+    $('advisorApplyBtn').onclick = () => {
+      if (!lastRecommendation?.recommended) return toast('Pick a model or category first.', 'err');
+      const rec = lastRecommendation.recommended;
+      $('set-chunk').value = rec.chunkTokens;
+      $('set-ctx').value = rec.context;
+      for (const [task, prof] of Object.entries(rec.profiles || {})) {
+        const row = rows.get(task);
+        if (!row) continue;
+        row.applyPreset(prof);
+      }
+      if (state.book?.review) {
+        state.book.review.chunkMode = rec.chunkMode;
+        state.book.review.batchLenses = rec.batchLenses;
+        state.book.review.targetedRewrite = rec.targetedRewrite;
+      }
+      toast(`Applied ${lastRecommendation.categoryLabel} recommendations. Click Save settings to keep.`, 'ok');
+    };
+  }
+  if ($('diagExportMd')) {
+    $('diagExportMd').onclick = async () => {
+      const res = await fetch('/api/logs/export?format=markdown');
+      if (!res.ok) return toast('Could not export diagnostic report.', 'err');
+      download(await res.blob(), 'inkwell-ai-diagnostics.md');
+    };
+  }
+  if ($('diagExportJsonl')) {
+    $('diagExportJsonl').onclick = async () => {
+      const res = await fetch('/api/logs/export?format=jsonl');
+      if (!res.ok) return toast('Could not export performance log.', 'err');
+      download(await res.blob(), 'inkwell-perf-log.jsonl');
+    };
+  }
+  if ($('diagClearBtn')) {
+    $('diagClearBtn').onclick = async () => {
+      if (!confirm('Clear all recorded performance telemetry logs?')) return;
+      await api('/logs', { method: 'DELETE' });
+      refreshDiagnostics();
+      toast('Performance logs cleared.', 'ok');
+    };
+  }
 
   function open() {
     const root = $('modelProfiles');
@@ -144,14 +235,28 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
         finally { test.disabled = false; }
       };
       box.addEventListener('input', () => { result.textContent = ''; });
-      rows.set(task, { read, draw, box, inspect, reset: clearTask, enabled: () => changed || (!reset && !!state.settings.profiles?.[task]) });
+      function applyPreset(prof) {
+        reset = false;
+        changed = true;
+        if (prof.context) context.value = prof.context;
+        if (prof.output) output.value = prof.output;
+        if (prof.thinking) modes(prof.thinking);
+        draw();
+      }
+      rows.set(task, { read, draw, box, inspect, reset: clearTask, applyPreset, enabled: () => changed || (!reset && !!state.settings.profiles?.[task]) });
       root.append(box);
       inspect(initial.thinking);
     }
+    if ($('advisorCategory')) {
+      $('advisorCategory').value = state.settings.modelAdvisor?.category || 'auto';
+    }
+    refreshAdvisor();
+    refreshDiagnostics();
   }
 
   $('set-model').addEventListener('change', () => {
     for (const row of rows.values()) if (!row.read().model) row.inspect();
+    refreshAdvisor();
   });
 
   function collect() {

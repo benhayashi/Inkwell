@@ -322,6 +322,8 @@
               <input id="writeBibleSearch" class="instruction" type="search" placeholder="Search characters, locations, tone…" aria-label="Search story bible" />
               <div id="writeBibleList" class="write-bible-list"></div>
               <button type="button" class="btn gold-ghost sm block" id="writeSyncBibleBtn">✦ Sync this chapter to Bible</button>
+              <button type="button" class="btn ghost sm block" id="writeExtractCardsBtn">✦ Extract cards from this chapter</button>
+              <button type="button" class="btn ghost sm block" id="writeInspectContextBtn">🔍 Inspect AI context</button>
               <button type="button" class="btn ghost sm block" id="writeOpenBibleBtn">Open full Story Bible →</button>
             </div>
           </aside>
@@ -341,6 +343,8 @@
               <div class="backup-buttons">
                 <button type="button" class="btn gold-ghost sm" id="bibleExtractChapters">✦ Enrich from chapters</button>
                 <button type="button" class="btn ghost sm" id="bibleSyncMemory">✦ Sync from Story Memory</button>
+                <select id="bibleExtractScope" class="inline-scope-select" aria-label="Chapter scope for card extraction"></select>
+                <button type="button" class="btn gold-ghost sm" id="bibleExtractRichCards">✦ Extract rich cards &amp; relationships</button>
                 <button type="button" class="btn ghost sm" id="bibleAiStop" hidden>Stop</button>
               </div>
               <label>Ask AI to edit or expand the Story Bible
@@ -357,6 +361,27 @@
                 </div>
               </div>
             </section>
+            <section class="card story-graph-card" id="storyGraphCard" aria-label="World and relationship graph">
+              <div class="bible-head">
+                <div>
+                  <h3>World &amp; relationship graph</h3>
+                  <p class="submeta">Drag nodes to arrange. Scrub the chapter timeline to see ages, locations, and evolving relationships change.</p>
+                </div>
+                <button type="button" class="btn ghost sm" id="bibleInspectContext">🔍 Inspect AI context</button>
+              </div>
+              <div class="story-graph-bar">
+                <label class="inline-label">Timeline view <select id="graphChapterScope"></select></label>
+                <div class="desk-filters" id="graphFilters">
+                  <button type="button" class="chipbtn on" data-gfilter="all">All</button>
+                  <button type="button" class="chipbtn" data-gfilter="character">Characters</button>
+                  <button type="button" class="chipbtn" data-gfilter="location">Locations</button>
+                  <button type="button" class="chipbtn" data-gfilter="theme">Themes &amp; Links</button>
+                </div>
+                <button type="button" class="btn ghost sm" id="graphAutoLayout">Auto-layout</button>
+              </div>
+              <svg id="storyGraphSvg" class="story-graph-svg" viewBox="0 0 920 480" role="img" aria-label="Story relationship and theme graph"></svg>
+              <div id="graphSelectionInfo" class="graph-selection-info" hidden></div>
+            </section>
             <section class="bible-section" id="bible-characters">
               <div class="bible-head"><h3>Characters</h3><button class="iconbtn sm" data-add="characters">＋</button></div>
               <div id="charList" class="entrylist"></div>
@@ -364,6 +389,11 @@
             <section class="bible-section" id="bible-locations">
               <div class="bible-head"><h3>Locations</h3><button class="iconbtn sm" data-add="locations">＋</button></div>
               <div id="locList" class="entrylist"></div>
+            </section>
+            <section class="bible-section" id="bible-theme-links">
+              <div class="bible-head"><h3>Theme links &amp; custom context cards</h3><button class="iconbtn sm" data-add="themeLinks">＋</button></div>
+              <p class="submeta">Link themes, motifs, factions, artifacts, subplots, world rules, or any custom category directly to characters, locations, and chapters.</p>
+              <div id="themeLinkList" class="entrylist"></div>
             </section>
             <section class="bible-section pictureonly" id="visualSection" hidden>
               <div class="bible-head">
@@ -395,7 +425,10 @@
           <div class="pane narrow">
             <div class="pane-head"><div><h1>Editorial desk</h1>
               <div class="submeta">Four-stage agentic editing: story memory, specialist lenses, revision planning, and verified prose rewrites.</div></div>
-              <button class="btn ghost sm" id="saveReview">Save review</button></div>
+              <div class="backup-buttons">
+                <button type="button" class="btn ghost sm" id="reviewInspectContextBtn">🔍 Inspect AI context</button>
+                <button class="btn ghost sm" id="saveReview">Save review</button>
+              </div></div>
             <ol class="pipeline-steps" id="reviewStepper" aria-label="Editorial pipeline stages">
               <li class="pipe-step" id="stage1"><b>1</b><span>Story memory</span></li>
               <li class="pipe-step" id="stage2"><b>2</b><span>Specialist desk</span></li>
@@ -703,6 +736,30 @@
   </div>
 </dialog>
 
+<!-- ========== CONTEXT INSPECTOR ========== -->
+<dialog class="modal" id="contextInspectorModal" closedby="any" aria-labelledby="ctxInspectTitle">
+  <div class="modal-head">
+    <h1 id="ctxInspectTitle" class="modal-title">AI context inspector</h1>
+    <button type="button" class="iconbtn" id="ctxInspectClose" title="Close" aria-label="Close context inspector">✕</button>
+  </div>
+  <div class="modal-body">
+    <div class="story-graph-bar" style="margin-bottom:10px">
+      <label class="inline-label">Chapter <select id="ctxInspectChapter"></select></label>
+      <div class="seg small" id="ctxInspectTabs" role="tablist" aria-label="Context view">
+        <button type="button" role="tab" aria-selected="true" data-ctxtab="json" class="on">Machine-Readable JSON</button>
+        <button type="button" role="tab" aria-selected="false" data-ctxtab="prompt">Compiled Prompt</button>
+      </div>
+    </div>
+    <div id="ctxInspectTokens" class="desk-counts" style="margin-bottom:10px"></div>
+    <pre id="ctxInspectPre" class="ctx-inspect-pre"></pre>
+  </div>
+  <div class="modal-foot">
+    <button type="button" class="btn ghost sm" id="ctxInspectCopy">Copy</button>
+    <div class="spacer"></div>
+    <button type="button" class="btn primary sm" id="ctxInspectDone">Done</button>
+  </div>
+</dialog>
+
 <!-- ========== SETTINGS ========== -->
 <dialog class="modal" id="settingsModal" closedby="any" aria-labelledby="setTitle">
   <div class="modal-head">
@@ -737,6 +794,27 @@
 
       <section class="setsec">
         <h3>Models by task</h3>
+        <div class="card model-advisor-card" id="modelAdvisorCard">
+          <div class="bible-head">
+            <div>
+              <strong>Model capability planner</strong>
+              <p class="sethint" style="margin:2px 0 0">Advisory presets for model size &amp; family (e.g. Gemma 4 26B, Qwen 4, 8B fast models). Never hard-locked — tweak anything freely.</p>
+            </div>
+          </div>
+          <label class="setrow">Model category
+            <select id="advisorCategory">
+              <option value="auto">Auto-detect from selected model</option>
+              <option value="compact">Compact Fast (1B–9B)</option>
+              <option value="balanced">Midsize Balanced (10B–20B)</option>
+              <option value="heavy">Heavy Creative &amp; Analysis (22B–38B)</option>
+              <option value="frontier">Frontier Local (40B+ / 70B+)</option>
+              <option value="reasoning">Thinking / Reasoning-Native</option>
+            </select>
+          </label>
+          <p id="advisorRationale" class="sethint" role="status"></p>
+          <div id="advisorSummary" class="advisor-summary"></div>
+          <button type="button" class="btn gold-ghost sm" id="advisorApplyBtn">✦ Apply recommended planning settings</button>
+        </div>
         <label class="setrow">Default section size in tokens<input id="set-chunk" type="number" required min="128" max="131072"></label>
         <p class="sethint">Used for import, chapter summaries and new reviews. The available context may reduce this size. Additional Ollama servers appear as server::model. Configure them with INKWELL_OLLAMA_ENDPOINTS.</p>
         <p class="sethint">Choose an installed Ollama model for each job. Edits here override the general generation limits for that task. Save settings to apply them across books.</p>
@@ -754,6 +832,16 @@
         <label>Import a book, library or settings<input type="file" id="backupFile" accept=".sqlite,.db,.inkwell"></label>
         <button class="btn ghost sm" id="restoreBackup">Import &amp; reload</button>
         <p class="sethint">A book imports as a new copy. A full database requires an empty library. Use only trusted files. A settings backup replaces saved preferences only. Cloud access starts disabled after restore.</p>
+        <div class="diag-card" id="diagnosticsCard">
+          <h4>Performance &amp; AI diagnostics</h4>
+          <p id="diagSummary" class="sethint" role="status">Loading telemetry…</p>
+          <div class="diag-actions">
+            <button type="button" class="btn gold-ghost sm" id="diagExportMd">Download AI diagnostic report (.md)</button>
+            <button type="button" class="btn ghost sm" id="diagExportJsonl">Download raw perf log (.jsonl)</button>
+            <button type="button" class="btn ghost sm" id="diagClearBtn">Clear logs</button>
+          </div>
+          <p class="sethint">Privacy-safe: logs contain timing, token counts, chunk mode, and errors only — never prose, thinking traces, or API keys.</p>
+        </div>
       </section>
 
       <section class="setsec">

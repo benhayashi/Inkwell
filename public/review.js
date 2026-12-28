@@ -21,6 +21,7 @@ import {
 } from './editorial.js';
 import { budget, estimatedTokens } from './budget.js';
 import { CHUNKING_MODES, grainLimitFor, semanticSections } from './chunker.js';
+import { compileMachineContext, hasRichContextGraph } from './story-graph.js';
 import { localModel } from './manuscript.js';
 
 const $ = id => document.getElementById(id);
@@ -46,9 +47,13 @@ export function storyContext(book, reports, position, tokens) {
   const allowance = Math.max(8, Math.floor(limit * 0.15 / Math.max(events.length, 1)));
   const index = events.map(line => line.slice(0, allowance)).join(' · ').slice(0, limit * 0.2);
   const memory = JSON.stringify(book.bible || {});
+  const graphNote = hasRichContextGraph(book.bible)
+    ? compileMachineContext(book, all[position]?.id || '', { memoryDigest: '' }).promptBlock
+    : '';
   return [
     'Editorial brief: ' + (review.brief || 'Check pacing, continuity and scene transitions.').slice(0, limit * 0.15),
     'Story bible: ' + memory.slice(0, limit * 0.15),
+    graphNote ? graphNote.slice(0, Math.max(160, limit * 0.25)) : '',
     'Planned outline: ' + outline.map(line => line.slice(0, max)).join('\n').slice(0, limit * 0.35),
     ledger,
     'Earlier sections: ' + index,

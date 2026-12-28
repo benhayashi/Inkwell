@@ -443,3 +443,83 @@ html[data-editor-width="full"] .editor-foot {
 #orgTabs { margin-bottom: 14px; }
 #orgTabs button { flex: 1; }
 #organizeModal .review-fields { display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-bottom: 10px; }
+
+/* ================= STORY GRAPH, RICH CARDS & DIAGNOSTICS ================= */
+.inline-scope-select {
+  background: var(--bg); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 7px; padding: 5px 8px; font-size: 12px; max-width: 220px;
+}
+.inline-label { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink-dim); }
+.inline-label select {
+  background: var(--bg); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 7px; padding: 5px 8px; font-size: 12px;
+}
+.story-graph-card { margin-bottom: 18px; }
+.story-graph-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; margin: 10px 0;
+}
+.story-graph-svg {
+  width: 100%; height: auto; min-height: 320px; max-height: 520px;
+  background: var(--surface-input); border: 1px solid var(--line); border-radius: 10px;
+  display: block; touch-action: none; user-select: none;
+}
+.sg-edge { stroke: var(--line); stroke-width: 1.6; fill: none; }
+.sg-edge.evolved { stroke: var(--gold); stroke-dasharray: 5 3; }
+.sg-edge.color-violet { stroke: var(--violet); }
+.sg-edge.color-teal { stroke: var(--teal); }
+.sg-edge.color-gold { stroke: var(--gold); }
+.sg-edge.color-green { stroke: var(--green); }
+.sg-edge.color-amber { stroke: var(--amber); }
+.sg-edge.color-rose { stroke: #d3708b; }
+.sg-edge-label { font-size: 10.5px; fill: var(--ink-dim); paint-order: stroke; stroke: var(--surface-input); stroke-width: 3px; text-anchor: middle; }
+.sg-node { cursor: grab; }
+.sg-node:active { cursor: grabbing; }
+.sg-node rect { fill: var(--panel-2); stroke: var(--line); stroke-width: 1.8; rx: 10; ry: 10; }
+.sg-node.kind-character rect { stroke: var(--violet); }
+.sg-node.kind-location rect { stroke: var(--teal); }
+.sg-node.kind-theme.color-gold rect { stroke: var(--gold); }
+.sg-node.kind-theme.color-violet rect { stroke: var(--violet); }
+.sg-node.kind-theme.color-teal rect { stroke: var(--teal); }
+.sg-node.kind-theme.color-green rect { stroke: var(--green); }
+.sg-node.kind-theme.color-amber rect { stroke: var(--amber); }
+.sg-node.kind-theme.color-rose rect { stroke: #d3708b; }
+.sg-node.inactive { opacity: .45; }
+.sg-node.selected rect { stroke-width: 2.8; fill: var(--surface-active); }
+.sg-node-title { font-size: 12.5px; font-weight: 600; fill: var(--ink); text-anchor: middle; }
+.sg-node-sub { font-size: 10px; fill: var(--ink-dim); text-anchor: middle; }
+.graph-selection-info {
+  margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+  background: var(--panel-2); border: 1px solid var(--active-line);
+  font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; color: var(--ink-dim);
+}
+.graph-selection-info strong { color: var(--ink); display: block; margin-bottom: 3px; }
+.card-details {
+  margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+  background: var(--surface-input); border: 1px solid var(--line-soft);
+}
+.card-details summary { cursor: pointer; font-size: 12px; color: var(--gold); font-weight: 600; }
+.card-sublabel { display: block; font-size: 11px; color: var(--ink-dim); margin: 8px 0 3px; text-transform: uppercase; letter-spacing: .05em; }
+.rel-row { display: grid; grid-template-columns: 110px 1fr 1fr auto; gap: 6px; align-items: center; margin: 5px 0; }
+.rel-row input, .rel-row select { margin: 0 !important; font-size: 12px !important; padding: 5px 7px !important; }
+.chapter-delta-box { margin-top: 8px; padding: 8px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-soft); }
+.row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+@media (max-width: 720px) {
+  .rel-row { grid-template-columns: 1fr 1fr; }
+  .row3 { grid-template-columns: 1fr; }
+}
+.ctx-inspect-pre {
+  margin: 0; padding: 12px; border-radius: 9px; border: 1px solid var(--line);
+  background: var(--surface-input); color: var(--ink); font-size: 12px; line-height: 1.5;
+  max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.model-advisor-card { margin-bottom: 12px; border-color: var(--active-line); }
+.advisor-summary { font-size: 12px; color: var(--ink); line-height: 1.5; margin: 6px 0 10px; }
+.diag-card {
+  margin-top: 14px; padding: 12px; border-radius: 9px;
+  background: var(--panel-2); border: 1px solid var(--line);
+}
+.diag-card h4 { margin: 0 0 6px; font-size: 13px; color: var(--ink); }
+.diag-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.theme-color-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
+.entry .row2.tight { margin-top: 6px; }
