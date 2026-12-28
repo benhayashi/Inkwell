@@ -803,15 +803,36 @@ function readAloud() {
 }
 
 // ============================================================
+//  GLOBAL BACKGROUND ACTIVITY INDICATOR
+// ============================================================
+let activeTask = null;
+function setActivity(task, meta) {
+  const pill = $('activityPill');
+  const txt = $('activityText');
+  if (!task) {
+    activeTask = null;
+    if (pill) pill.hidden = true;
+    if (meta?.doneMessage && state.view !== 'review') {
+      toast(meta.doneMessage, meta.isError ? 'err' : 'ok');
+    }
+    return;
+  }
+  activeTask = task;
+  if (pill && txt) {
+    txt.textContent = task.label || 'Working…';
+    pill.hidden = false;
+  }
+}
+
+// ============================================================
 //  ROUTER
 // ============================================================
 function go(view) {
   if (view !== 'home' && !state.book) view = 'home';
-  // Leaving the editor is the natural moment to update the book's memory.
-  if (view === 'review' && review.busy()) return;
-  if (state.view === 'review' && view !== 'review') {
-    if (!review.busy()) review.save().catch(e => toast('Review save failed: ' + e.message, 'err'));
-    review.stop();
+  // Never abort a running Editorial Desk job when switching views inside the same book;
+  // it keeps checkpointing in the background with status in the topbar activity pill.
+  if (state.view === 'review' && view !== 'review' && !review.busy()) {
+    review.save().catch(e => toast('Review save failed: ' + e.message, 'err'));
   }
   if (view !== 'write' && state.view === 'write') {
     currentAbort?.abort();
@@ -917,9 +938,15 @@ function renderSidebarBooks() {
 
 async function openBook(id) {
   const previousId = state.book?.meta.id;
+  if (previousId && previousId !== id && review.busy()) {
+    if (!confirm('An Editorial Desk job is still running for this book. Stop it and switch books?')) return;
+  }
   state.interviewRequest?.abort();
   await flushEdits();
-  review.stop();
+  if (previousId !== id) {
+    review.stop();
+    setActivity(null);
+  }
   state.book = await api('/books/' + id);
   $('factPreview').hidden = true; $('factStatus').textContent = '';
   if (previousId !== id) $('answerInput').value = '';
@@ -963,9 +990,11 @@ function renderChapterRail() {
 const CARD_W = 200, CARD_H = 96, GAP_X = 46, GAP_Y = 42, COLS = 3;
 
 function autoLayout() {
+  const width = $('canvas')?.clientWidth || 1000;
+  const cols = Math.max(3, Math.min(5, Math.floor((width - 80) / (CARD_W + GAP_X)) || 3));
   chapters().forEach((c, i) => {
-    c.x = (i % COLS) * (CARD_W + GAP_X);
-    c.y = Math.floor(i / COLS) * (CARD_H + GAP_Y);
+    c.x = (i % cols) * (CARD_W + GAP_X);
+    c.y = Math.floor(i / cols) * (CARD_H + GAP_Y);
   });
 }
 
@@ -1101,6 +1130,7 @@ function renderList() {
       </div>
       <div class="lrow-actions" data-list-ctl>
         <select data-act-pick="${c.id}" aria-label="Act for ${esc(c.title || 'chapter')}">${actOpts}</select>
+        <button type="button" class="iconbtn sm" data-review-ch="${c.id}" title="Review chapter in Editorial Desk" aria-label="Review chapter in Editorial Desk">🔍</button>
         <button type="button" class="iconbtn sm" data-move-up="${c.id}" title="Move up" aria-label="Move chapter up" ${i === 0 ? 'disabled' : ''}>↑</button>
         <button type="button" class="iconbtn sm" data-move-dn="${c.id}" title="Move down" aria-label="Move chapter down" ${i === chs.length - 1 ? 'disabled' : ''}>↓</button>
         <button type="button" class="iconbtn sm" data-del-ch="${c.id}" title="Delete chapter" aria-label="Delete chapter">✕</button>
@@ -1294,14 +1324,15 @@ function renderStoryCompass(messages, suggested) {
 function renderMemory() {
   const b = state.book.bible || {};
   const rows = [
-    ['Characters', (b.characters || []).length, '#7b6cf6'],
-    ['Locations', (b.locations || []).length, '#e5757b'],
-    ['Themes', (b.themes || []).length, '#46c5bd'],
-    ['Timeline events', (b.timeline || []).length, '#e0a94d'],
+    ['Characters', (b.characters || []).length, '#7b6cf6', 'bible-characters'],
+    ['Locations', (b.locations || []).length, '#e5757b', 'bible-locations'],
+    ['Themes', (b.themes || []).length, '#46c5bd', 'bible-meta'],
+    ['Timeline events', (b.timeline || []).length, '#e0a94d', 'bible-meta'],
   ];
-  $('memList').innerHTML = rows.map(([k, v, c]) =>
-    `<div class="memrow"><span class="mi" style="background:${c}22;color:${c}">◆</span>
-     <span class="mk">${k}</span><span class="mv">${v}</span></div>`).join('');
+  $('memList').innerHTML = rows.map(([k, v, c, target]) =>
+    `<button type="button" class="memrow memrow-btn" data-bible-jump="${target}" title="Open ${k} in Story Bible">
+     <span class="mi" style="background:${c}22;color:${c}">◆</span>
+     <span class="mk">${k}</span><span class="mv">${v}</span></button>`).join('');
 
   // Say something true about the running summary rather than "just now".
   const { written, folded } = memoryCoverage();
@@ -1565,11 +1596,11 @@ async function acceptRefine() {
     state.book = await api('/books/' + m.id);
     if (!chapters().some((c) => c.id === state.chapterId)) state.chapterId = chapters()[0]?.id || null;
     autoLayout(); saveOutlineDebounced();
-    renderChapterRail(); renderQuote(); renderOutline();
+    renderChapterRail(); renderQuote(); renderContext(); renderOutline();
     await loadLibrary();
     closeRefine();
     const kept = preservedIds.size ? ` · kept ${preservedIds.size} written chapter${preservedIds.size === 1 ? '' : 's'}` : '';
-    toast(`Structure updated — ${newChs.length} chapters${kept}.`, 'ok');
+    toast(`Structure updated — ${newChs.length} chapters${kept}. Use Story Bible → Enrich from chapters to sync new characters or timeline details.`, 'ok');
   } catch (e) {
     toast('Could not apply: ' + e.message, 'err');
   } finally {
@@ -2763,8 +2794,200 @@ function renderCards() {
       <div class="in">${unit('Chapter')} ${i + 1}</div>
       <div class="it">${esc(c.title || 'Untitled')}</div>
       <div class="is">${esc(c.summary || 'No summary yet.')}</div>
-      <div class="iw">${nf(wc(c.content))} words</div>
+      <div class="icard-foot">
+        <span class="iw">${nf(wc(c.content))} words</span>
+        <button type="button" class="linkbtn" data-review-ch="${c.id}" title="Open in Editorial Desk">Review →</button>
+      </div>
     </div>`).join('') || `<div class="empty">No ${unit('chapters', true)} yet.</div>`;
+}
+
+function summarizeBibleDiff(before, after) {
+  const rows = [];
+  const beforeChars = new Map((before.characters || []).map(c => [(c.name || '').trim().toLowerCase(), c]));
+  for (const c of after.characters || []) {
+    const key = (c.name || '').trim().toLowerCase();
+    const prev = beforeChars.get(key);
+    if (!prev) rows.push(`+ Character: ${c.name}${c.role ? ` (${c.role})` : ''}`);
+    else if (prev.description !== c.description || prev.arc !== c.arc || prev.role !== c.role) {
+      rows.push(`~ Character updated: ${c.name}`);
+    }
+  }
+  const beforeLocs = new Map((before.locations || []).map(l => [(l.name || '').trim().toLowerCase(), l]));
+  for (const l of after.locations || []) {
+    const key = (l.name || '').trim().toLowerCase();
+    const prev = beforeLocs.get(key);
+    if (!prev) rows.push(`+ Location: ${l.name}`);
+    else if (prev.description !== l.description) rows.push(`~ Location updated: ${l.name}`);
+  }
+  const newThemes = (after.themes || []).filter(t => !(before.themes || []).includes(t));
+  if (newThemes.length) rows.push(`+ Themes: ${newThemes.join(', ')}`);
+  const newTimeline = (after.timeline || []).filter(t => !(before.timeline || []).includes(t));
+  if (newTimeline.length) rows.push(`+ Timeline: ${newTimeline.length} new event${newTimeline.length === 1 ? '' : 's'}`);
+  if ((after.tone || '') !== (before.tone || '')) rows.push('~ Tone updated');
+  if ((after.styleGuide || '') !== (before.styleGuide || '')) rows.push('~ Style guide updated');
+  if ((after.runningSummary || '') !== (before.runningSummary || '')) rows.push('~ Running summary updated');
+  return rows;
+}
+
+function wireBibleAi() {
+  const status = $('bibleAiStatus');
+  const preview = $('bibleAiPreview');
+  const summaryEl = $('bibleAiSummary');
+  const diffEl = $('bibleAiDiff');
+  const stopBtn = $('bibleAiStop');
+  const promptEl = $('bibleAiPrompt');
+  const runBtn = $('bibleAiRun');
+  const extractBtn = $('bibleExtractChapters');
+  const syncMemBtn = $('bibleSyncMemory');
+  let pending = null;
+  let ctl = null;
+
+  const setBusy = (busy, label = '') => {
+    runBtn.disabled = extractBtn.disabled = syncMemBtn.disabled = busy;
+    stopBtn.hidden = !busy;
+    if (busy && label) {
+      status.textContent = label;
+      setActivity({ label, view: 'bible', stop: () => ctl?.abort() });
+    } else if (!busy) {
+      if (!review.busy()) setActivity(null);
+    }
+  };
+
+  const showPreview = (summary, nextBible, beforeBible) => {
+    pending = { book: state.book, bible: nextBible, before: JSON.stringify(beforeBible) };
+    summaryEl.textContent = summary;
+    const rows = summarizeBibleDiff(beforeBible, nextBible);
+    diffEl.replaceChildren();
+    if (!rows.length) {
+      const p = document.createElement('div');
+      p.className = 'bible-diff-row';
+      p.textContent = 'No field differences detected (or entries were reorganized).';
+      diffEl.append(p);
+    } else {
+      for (const r of rows) {
+        const div = document.createElement('div');
+        div.className = 'bible-diff-row';
+        const lead = r.slice(0, 1);
+        const b = document.createElement('b');
+        b.textContent = lead + ' ';
+        div.append(b, document.createTextNode(r.slice(2)));
+        diffEl.append(div);
+      }
+    }
+    preview.hidden = false;
+  };
+
+  stopBtn.onclick = () => ctl?.abort();
+  $('bibleAiDiscard').onclick = () => { pending = null; preview.hidden = true; status.textContent = 'Discarded proposed Bible updates.'; };
+  $('bibleAiApply').onclick = async () => {
+    if (!pending || pending.book !== state.book) {
+      preview.hidden = true;
+      return;
+    }
+    await api('/books/' + state.book.meta.id + '/bible', { method: 'PUT', body: pending.bible });
+    state.book.bible = pending.bible;
+    pending = null;
+    preview.hidden = true;
+    renderBible();
+    renderQuote();
+    renderContext();
+    status.textContent = 'Story Bible updated.';
+    toast('Story Bible updated.', 'ok');
+  };
+
+  const runBibleInstruction = async (instruction, contextText) => {
+    if (!instruction.trim()) return toast('Enter instructions for updating the Story Bible.', 'err');
+    const book = state.book;
+    if (!book) return;
+    const current = collectBible();
+    ctl = new AbortController();
+    preview.hidden = true;
+    setBusy(true, 'Updating Story Bible…');
+    try {
+      const outlineSummary = chapters().map((c, i) => `${i + 1}. ${c.title}: ${c.summary || ''}`).join('\n').slice(0, 3500);
+      const res = await api('/bible/ai-edit', {
+        method: 'POST',
+        signal: ctl.signal,
+        body: {
+          model: state.model,
+          meta: book.meta,
+          bible: current,
+          instruction,
+          outlineSummary,
+          context: contextText || '',
+        },
+      });
+      if (state.book !== book) return;
+      showPreview(res.summary, res.bible, current);
+      status.textContent = 'Preview ready. Review changes and apply to Story Bible.';
+    } catch (e) {
+      status.textContent = ctl.signal.aborted ? 'Stopped.' : e.message;
+    } finally {
+      ctl = null;
+      setBusy(false);
+    }
+  };
+
+  runBtn.onclick = () => {
+    const mem = state.book?.review?.memory || {};
+    const memText = chapters()
+      .map((c, i) => mem[c.id]?.facts ? `Ch ${i + 1} (${c.title}): ${mem[c.id].facts.summary} | Chars: ${mem[c.id].facts.characters} | Locs: ${mem[c.id].facts.locations}` : '')
+      .filter(Boolean).join('\n').slice(0, 4000);
+    runBibleInstruction(promptEl.value, memText);
+  };
+
+  syncMemBtn.onclick = () => {
+    const mem = state.book?.review?.memory || {};
+    const memText = chapters()
+      .map((c, i) => mem[c.id]?.facts ? `Ch ${i + 1} (${c.title}): ${JSON.stringify(mem[c.id].facts)}` : '')
+      .filter(Boolean).join('\n').slice(0, 6000);
+    if (!memText) return toast('Build Story Memory in Editorial Desk (Stage 1) first, or use "Enrich from chapters".', 'err');
+    runBibleInstruction('Enrich and reconcile the Story Bible (characters, roles, arcs, locations, timeline, themes, tone, and runningSummary) using the Story Memory ledger. Preserve existing valid canon.', memText);
+  };
+
+  extractBtn.onclick = async (opts) => {
+    const book = state.book;
+    if (!book) return;
+    const onlyChId = typeof opts === 'string' ? opts : null;
+    const limits = budget(state.settings, 'review', state.model);
+    const size = Math.min(state.settings.chunkTokens || 3000, Math.max(128, limits.context - limits.output - 1200));
+    if (!limits.model) return toast('Choose a local Ollama model first.', 'err');
+    const current = collectBible();
+    const next = structuredClone(current);
+    const targets = onlyChId ? chapters().filter(c => c.id === onlyChId) : chapters();
+    ctl = new AbortController();
+    preview.hidden = true;
+    try {
+      let addedCount = 0;
+      for (const ch of targets) {
+        if (!ch.content?.trim()) continue;
+        for (const { start, end } of sections(ch.content, size)) {
+          ctl.signal.throwIfAborted();
+          setBusy(true, 'Scanning ' + ch.title + ' for Bible updates…');
+          const facts = await api('/review/outline-facts', {
+            method: 'POST',
+            signal: ctl.signal,
+            body: { model: limits.model, context: ch.title, passage: ch.content.slice(start, end) },
+          });
+          if (state.book !== book) return;
+          addedCount += mergeOutlineFacts(next, facts, ch.title).length;
+        }
+      }
+      if (!addedCount) {
+        status.textContent = 'No new characters, locations, themes, or timeline events found.';
+        return;
+      }
+      showPreview(`Found ${addedCount} new detail${addedCount === 1 ? '' : 's'} from ${onlyChId ? 'the current chapter' : 'your chapters'}.`, next, current);
+      status.textContent = 'Review proposed additions below before applying.';
+    } catch (e) {
+      status.textContent = ctl.signal.aborted ? 'Stopped.' : e.message;
+    } finally {
+      ctl = null;
+      setBusy(false);
+    }
+  };
+
+  return { enrichChapter: (chId) => extractBtn(chId) };
 }
 
 function renderExport() {
@@ -2788,30 +3011,77 @@ const doExport = async () => { await flushEdits(); window.location = '/api/books
 // ============================================================
 function wire() {
   profiles = setupProfiles({ api, state, currentChapter, toast, flush: flushEdits });
+  const bibleAi = wireBibleAi();
+  $('activityText').onclick = () => { if (activeTask?.view) go(activeTask.view); };
+  $('activityStop').onclick = () => activeTask?.stop?.();
+  $('memList').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-bible-jump]');
+    if (!btn) return;
+    go('bible');
+    $(btn.dataset.bibleJump)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  $('writeReviewChapterBtn').onclick = () => {
+    if (!state.chapterId) return toast('Select a chapter first.', 'err');
+    go('review');
+    review.openForChapter(state.chapterId);
+  };
+  $('writeSyncBibleBtn').onclick = () => {
+    if (!state.chapterId) return toast('Select a chapter first.', 'err');
+    const chId = state.chapterId;
+    go('bible');
+    bibleAi.enrichChapter(chId);
+  };
+
   review = setupReview({
     api, state, toast, flush: flushEdits,
+    onTask: setActivity,
     edit(id, part) {
       state.chapterId = id;
       go('write');
+      if (!part) return;
       const editor = $('editor');
       if (window.matchMedia('(max-width: 900px)').matches) {
         if (!document.querySelector('.aipanel').classList.contains('open')) $('aiFab').click();
       }
       switchAiTab('compose');
-      let selStart = part.start;
-      let selEnd = part.end;
+      const full = editor.value;
+      const clampedStart = Math.max(0, Math.min(part.start ?? 0, full.length));
+      const clampedEnd = Math.max(clampedStart, Math.min(part.end ?? full.length, full.length));
+      let selStart = clampedStart;
+      let selEnd = clampedEnd;
+      let foundQuote = false;
       if (part.quote) {
-        const slice = editor.value.slice(part.start, part.end);
-        const rel = slice.toLowerCase().indexOf(part.quote.trim().toLowerCase());
-        if (rel >= 0) {
-          selStart = part.start + rel;
-          selEnd = selStart + part.quote.trim().length;
+        const needle = part.quote.trim().toLowerCase();
+        const inSlice = full.slice(clampedStart, clampedEnd).toLowerCase().indexOf(needle);
+        if (inSlice >= 0) {
+          selStart = clampedStart + inSlice;
+          selEnd = selStart + needle.length;
+          foundQuote = true;
+        } else {
+          // Fallback: search the whole chapter if earlier paragraphs were edited.
+          const inWhole = full.toLowerCase().indexOf(needle);
+          if (inWhole >= 0) {
+            selStart = inWhole;
+            selEnd = inWhole + needle.length;
+            foundQuote = true;
+          }
         }
+      }
+      if (!foundQuote && selEnd <= selStart && full.trim()) {
+        // Select the whole chapter fallback only if short; otherwise select nearest paragraph.
+        const pStart = Math.max(0, full.lastIndexOf('\n\n', clampedStart) + (full.lastIndexOf('\n\n', clampedStart) >= 0 ? 2 : 0));
+        const pEndIdx = full.indexOf('\n\n', clampedStart);
+        selStart = pStart;
+        selEnd = pEndIdx >= 0 ? pEndIdx : full.length;
       }
       editor.focus();
       editor.setSelectionRange(selStart, selEnd);
+      // Scroll textarea roughly to selection line so the author sees it immediately.
+      const linesBefore = full.slice(0, selStart).split('\n').length;
+      editor.scrollTop = Math.max(0, (linesBefore - 4) * 26);
       openComposer('new');
-      $('nc-notes').value = part.notes;
+      $('nc-notes').value = part.notes || '';
+      if (part.autoRun && $('nc-notes').value.trim()) runRevise();
     },
   });
   $('saveBook').onclick = $('saveChapter').onclick = $('saveNotes').onclick = async () => {
@@ -3078,6 +3348,13 @@ function wire() {
     renderOutline();
   });
   $('listWrap').addEventListener('click', async (e) => {
+    const rev = e.target.closest('[data-review-ch]');
+    if (rev) {
+      e.stopPropagation();
+      go('review');
+      review.openForChapter(rev.dataset.reviewCh);
+      return;
+    }
     const up = e.target.closest('[data-move-up]');
     const dn = e.target.closest('[data-move-dn]');
     const del = e.target.closest('[data-del-ch]');
@@ -3103,7 +3380,16 @@ function wire() {
     renderChapterRail();
     renderOutline();
   });
-  $('cardGrid').onclick = nodeOpen;
+  $('cardGrid').onclick = (e) => {
+    const rev = e.target.closest('[data-review-ch]');
+    if (rev) {
+      e.stopPropagation();
+      go('review');
+      review.openForChapter(rev.dataset.reviewCh);
+      return;
+    }
+    nodeOpen(e);
+  };
 
   // interview
   $('startInterviewBtn').onclick = askNext;

@@ -1,8 +1,8 @@
 import { editorialMessages, memoryResult, memorySchema, outlineSchema } from './lib/editor.js';
 import {
-  reviewSectionSchema, agentPassSchema, revisionPlanSchema, revisionPlanSchemaFor, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema,
-  agentPassMessages, revisionPlanMessages, verifyRevisionMessages, critiquePassageMessages, chapterBeatsMessages,
-  validateAgentPass, validateRevisionPlan, validateVerification, validateCritique, validateChapterBeats,
+  reviewSectionSchema, agentPassSchema, revisionPlanSchema, revisionPlanSchemaFor, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema, bibleEditSchema,
+  agentPassMessages, revisionPlanMessages, verifyRevisionMessages, critiquePassageMessages, chapterBeatsMessages, bibleEditMessages,
+  validateAgentPass, validateRevisionPlan, validateVerification, validateCritique, validateChapterBeats, validateBibleEdit,
 } from './lib/agents.js';
 import { budget, estimatedTokens } from './public/budget.js';
 import { sections as splitSections } from './public/review.js';
@@ -131,7 +131,7 @@ async function P(req, requested) {
   const task = taskFor(req.path, req.body?.action);
   const model = settings.profiles?.[task]?.model || requested;
   if (typeof model === 'string' && model.startsWith(CLOUD_PREFIX)) {
-    if (task === 'review' && !['/api/summary', '/api/write/critique'].includes(req.path)) {
+    if (task === 'review' && !['/api/summary', '/api/write/critique', '/api/bible/ai-edit'].includes(req.path)) {
       throw new Error('Review requires a local Ollama model.');
     }
     return providerFor(model, settings);
@@ -441,6 +441,36 @@ app.post('/api/review/verify', asyncH(async (req, res) => {
     preferNoThink: true,
   });
   res.json(validateVerification(parseJsonLoose(answer)));
+}));
+
+app.post('/api/bible/ai-edit', asyncH(async (req, res) => {
+  const { model, meta, bible, instruction, context, outlineSummary } = req.body || {};
+  const settings = await store.getSettings();
+  const limits = budget(settings, 'review', model);
+  const messages = bibleEditMessages({ meta, bible, instruction, context, outlineSummary });
+  const size = estimatedTokens(messages.map(m => m.content).join('\n'));
+  if (!isCloudModel(limits.model) && size + 512 + limits.output > limits.context) {
+    return res.status(400).json({ error: 'Context too large for Story Bible update. Shorten the context or raise Review context in Settings.' });
+  }
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  let answer;
+  if (isCloudModel(limits.model)) {
+    answer = await (await P(req, model)).chatOnce({
+      model, messages, format: 'json', signal: controller.signal,
+      options: { ...await planOptions(), temperature: 0.2 },
+    });
+  } else {
+    answer = await runEditorialCall(settings, 'review', {
+      model: limits.model,
+      messages,
+      format: bibleEditSchema,
+      signal: controller.signal,
+      options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.2 },
+      preferNoThink: true,
+    });
+  }
+  res.json(validateBibleEdit(parseJsonLoose(answer), bible));
 }));
 
 app.post('/api/write/critique', asyncH(async (req, res) => {

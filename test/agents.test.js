@@ -10,10 +10,12 @@ import { spawn } from 'node:child_process';
 import {
   AGENT_LENSES,
   agentPassMessages,
+  bibleEditMessages,
   chapterBeatsMessages,
   critiquePassageMessages,
   revisionPlanMessages,
   validateAgentPass,
+  validateBibleEdit,
   validateChapterBeats,
   validateCritique,
   validateRevisionPlan,
@@ -24,7 +26,7 @@ import { buildWriteMessages } from '../lib/context.js';
 import { resolveAutoThink, taskFor } from '../lib/workflow.js';
 import { budget } from '../public/budget.js';
 import { diffStats, wordDiff } from '../public/diff.js';
-import { collectIncludedFindings, prepareRevisions, runSpecialistDesk, synthesizeRevisionPlan } from '../public/editorial.js';
+import { buildMemory, collectIncludedFindings, prepareRevisions, runSpecialistDesk, synthesizeRevisionPlan } from '../public/editorial.js';
 import { sections } from '../public/review.js';
 
 async function freePort() {
@@ -537,4 +539,164 @@ test('large finding sets (236 across 8 chapters) prioritize high severity and ru
   assert.deepEqual(out.directives, []);
   assert.equal(chatCalls[0].think, false);
   assert.equal(chatCalls[0].format.properties.directives.maxItems, 3);
+});
+
+test('onlyMissing memory skips edited earlier chapters, stale revisions refresh cleanly, resolved findings stay excluded, and AI Bible editor preserves looks', async (t) => {
+  // 1. buildMemory with onlyMissing: true and scope skips already-memorized Chapter 1 even if edited
+  const book = {
+    review: {
+      revisionBrief: 'Tighten prose.',
+      memory: {
+        'ch-1': { key: 'old', source: 'stale', done: 1, total: 1, facts: { summary: 'Existing ch1', characters: 'Mara', ages: '', locations: 'Pier', details: '', plot: '', style: '' } },
+      },
+      desk: {
+        'ch-1': {
+          lenses: {
+            pacing: {
+              parts: [{
+                start: 0, end: 10, summary: 's',
+                findings: [
+                  { id: 'f1', lens: 'pacing', severity: 'high', category: 'Hook', quote: 'a', issue: 'i1', suggestion: 's1', included: true, resolved: true },
+                  { id: 'f2', lens: 'pacing', severity: 'medium', category: 'Flow', quote: 'b', issue: 'i2', suggestion: 's2', included: true },
+                ],
+              }],
+            },
+          },
+        },
+      },
+    },
+    bible: {},
+    outline: {
+      chapters: [
+        { id: 'ch-1', title: 'Ch 1', content: 'Edited chapter one prose.' },
+        { id: 'ch-2', title: 'Ch 2', content: 'Chapter two prose.' },
+      ],
+    },
+  };
+  assert.deepEqual(collectIncludedFindings(book).map(f => f.id), ['f2']);
+
+  const memCalls = [];
+  await buildMemory({
+    book,
+    b: { model: 'local', context: 8192, output: 2048 },
+    chunks: ch => sections(ch.content, 500),
+    save: async () => {},
+    progress() {},
+    onlyMissing: true,
+    scope: 'ch-2',
+    request: async (_mode, body) => {
+      memCalls.push(body);
+      return { summary: 'Ch2 summary', characters: 'Mara, Iven', ages: '', locations: 'Tower', details: '', plot: '', style: '' };
+    },
+  });
+  assert.equal(memCalls.length, 1);
+  assert.match(memCalls[0].passage, /Chapter two prose/);
+
+  // 2. prepareRevisions automatically refreshes a chapter entry when its text changed (no thrown error)
+  book.review.batch = {
+    key: 'old-key',
+    notes: 'Old',
+    model: 'local',
+    complete: true,
+    chapters: {
+      'ch-2': { original: 'Previous draft text.', parts: [{ start: 0, end: 20, text: 'Old rev' }], total: 1 },
+    },
+  };
+  const origConfirm = globalThis.confirm;
+  globalThis.confirm = () => true;
+  try {
+    await prepareRevisions({
+      book,
+      b: { model: 'local', context: 8192, output: 2048 },
+      size: 500,
+      scope: 'ch-2',
+      split: sections,
+      basis: 'b1',
+      save: async () => {},
+      progress() {},
+      request: async () => ({ text: 'Freshly revised chapter two prose.' }),
+    });
+  } finally {
+    globalThis.confirm = origConfirm;
+  }
+  assert.equal(book.review.batch.chapters['ch-2'].original, 'Chapter two prose.');
+  assert.equal(book.review.batch.chapters['ch-2'].parts[0].text, 'Freshly revised chapter two prose.');
+
+  // 3. AI Story Bible contracts preserve picture-book character look & route via review task
+  assert.equal(taskFor('/api/bible/ai-edit'), 'review');
+  const existingBible = {
+    characters: [{ name: 'Mila', role: 'protagonist', description: 'Curious girl', look: 'red rain boots and yellow scarf' }],
+    locations: [],
+    themes: ['Home'],
+    timeline: [],
+    tone: 'Warm',
+  };
+  const msgs = bibleEditMessages({ meta: { title: 'Rain' }, bible: existingBible, instruction: 'Add her brother Tomas.' });
+  assert.match(msgs[1].content, /Add her brother Tomas/);
+  const updated = validateBibleEdit({
+    summary: 'Added Tomas.',
+    characters: [
+      { name: 'mila', role: 'protagonist', description: 'Brave girl', arc: 'Learns trust' },
+      { name: 'Tomas', role: 'supporting', description: 'Older brother', arc: 'Protects Mila' },
+    ],
+    locations: [{ name: 'Staircase', description: 'Winding oak stairs' }],
+    themes: ['Home', 'Trust'],
+    timeline: ['Ch 1 — Storm begins'],
+    tone: 'Warm and crisp',
+    styleGuide: 'Short sentences',
+    runningSummary: 'Mila and Tomas climb.',
+  }, existingBible);
+  assert.equal(updated.bible.characters[0].look, 'red rain boots and yellow scarf');
+  assert.equal(updated.bible.characters.length, 2);
+
+  // HTTP boundary test for POST /api/bible/ai-edit
+  const stubPort = await freePort();
+  const appPort = await freePort();
+  const booksDir = await fs.mkdtemp(path.join(os.tmpdir(), 'inkwell-bible-ai-'));
+  const stub = http.createServer(async (req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'stand-in:latest' }] }));
+    if (req.url === '/api/show') return res.end(JSON.stringify({ capabilities: ['completion'] }));
+    for await (const _ of req) {}
+    return res.end(JSON.stringify({
+      message: {
+        role: 'assistant',
+        content: JSON.stringify({
+          summary: 'Added Iven.',
+          characters: [
+            { name: 'Mila', role: 'protagonist', description: 'Curious girl', arc: '' },
+            { name: 'Iven', role: 'supporting', description: 'Mapkeeper', arc: '' },
+          ],
+          locations: [{ name: 'Harbor', description: 'Tidal wharf' }],
+          themes: ['Memory'],
+          timeline: ['Ch 1 — Arrival'],
+          tone: 'Quiet',
+          styleGuide: 'Lean prose',
+          runningSummary: 'Mila meets Iven.',
+        }),
+      },
+      done_reason: 'stop',
+      eval_count: 60,
+    }));
+  });
+  await new Promise(resolve => stub.listen(stubPort, '127.0.0.1', resolve));
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: path.resolve('.'),
+    env: { ...process.env, PORT: String(appPort), INKWELL_HOST: '127.0.0.1', OLLAMA_HOST: `http://127.0.0.1:${stubPort}`, INKWELL_BOOKS: path.join(booksDir, 'books') },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => { child.kill(); stub.close(); await fs.rm(booksDir, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${appPort}`;
+  await waitFor(`${base}/api/models`, child);
+
+  const res = await fetch(`${base}/api/bible/ai-edit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'stand-in:latest', meta: { title: 'Harbor' }, bible: existingBible, instruction: 'Add Iven and Harbor.' }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  const data = await res.json();
+  assert.equal(data.summary, 'Added Iven.');
+  assert.equal(data.bible.characters[0].look, 'red rain boots and yellow scarf');
+  assert.equal(data.bible.characters[1].name, 'Iven');
 });

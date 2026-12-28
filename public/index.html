@@ -52,6 +52,11 @@
         <button data-seg="bible">Bible</button>
       </div>
       <div class="spacer"></div>
+      <div class="activity-pill" id="activityPill" hidden aria-live="polite">
+        <span class="spin" aria-hidden="true"></span>
+        <button type="button" class="activity-jump" id="activityText" title="Jump to active task"></button>
+        <button type="button" class="iconbtn sm" id="activityStop" title="Stop running AI task" aria-label="Stop running AI task">✕</button>
+      </div>
       <div class="modelpill"><span class="health" id="health">●</span><select id="modelSelect"></select></div>
       <button class="btn ghost sm" id="saveBook" title="Save current work (Ctrl or Cmd + S)" hidden>Save</button>
       <button class="btn ghost" id="exportBtn" hidden>Export</button>
@@ -197,7 +202,10 @@
         <section class="view write" id="view-write" hidden>
           <div class="editor-col">
             <div class="chapter-meta">
-              <input id="ed-chapter-title" class="chapter-title-input" placeholder="Chapter title" />
+              <div class="chapter-head-row">
+                <input id="ed-chapter-title" class="chapter-title-input" placeholder="Chapter title" />
+                <button type="button" class="btn ghost sm" id="writeReviewChapterBtn" title="Open Editorial Desk scoped to this chapter">🔍 Review chapter</button>
+              </div>
               <div class="chapter-summary" id="ed-chapter-summary"></div>
             </div>
             <textarea id="editor" class="editor" spellcheck="true" placeholder="Start writing, or ask Inkwell to continue…"></textarea>
@@ -304,6 +312,7 @@
             <div class="ai-tab-body" id="aiTab-bible" hidden>
               <input id="writeBibleSearch" class="instruction" type="search" placeholder="Search characters, locations, tone…" aria-label="Search story bible" />
               <div id="writeBibleList" class="write-bible-list"></div>
+              <button type="button" class="btn gold-ghost sm block" id="writeSyncBibleBtn">✦ Sync this chapter to Bible</button>
               <button type="button" class="btn ghost sm block" id="writeOpenBibleBtn">Open full Story Bible →</button>
             </div>
           </aside>
@@ -313,11 +322,37 @@
         <section class="view" id="view-bible" hidden>
           <div class="pane narrow">
             <div class="pane-head"><div><h1>Story bible</h1><div class="submeta">The single source of truth. Every generation is checked against this.</div></div></div>
-            <section class="bible-section">
+            <section class="card bible-ai-card" aria-label="AI Story Bible assistant">
+              <div class="bible-head">
+                <div>
+                  <h3>AI Story Bible assistant</h3>
+                  <p class="submeta">Enrich canon from imported chapters or Story Memory, or give instructions to update entries — previewed before anything changes.</p>
+                </div>
+              </div>
+              <div class="backup-buttons">
+                <button type="button" class="btn gold-ghost sm" id="bibleExtractChapters">✦ Enrich from chapters</button>
+                <button type="button" class="btn ghost sm" id="bibleSyncMemory">✦ Sync from Story Memory</button>
+                <button type="button" class="btn ghost sm" id="bibleAiStop" hidden>Stop</button>
+              </div>
+              <label>Ask AI to edit or expand the Story Bible
+                <textarea id="bibleAiPrompt" rows="2" maxlength="2000" placeholder="e.g. Add Mara's brother Iven from Chapter 3, clean up duplicate locations, and tighten the tone guide…"></textarea>
+              </label>
+              <button type="button" class="btn primary sm" id="bibleAiRun">✦ Update Bible with AI</button>
+              <p id="bibleAiStatus" role="status"></p>
+              <div id="bibleAiPreview" class="bible-ai-preview" hidden>
+                <p id="bibleAiSummary" class="plan-strategy"></p>
+                <div id="bibleAiDiff" class="bible-diff-list"></div>
+                <div class="backup-buttons">
+                  <button type="button" class="btn primary sm" id="bibleAiApply">Apply updates to Story Bible</button>
+                  <button type="button" class="btn ghost sm" id="bibleAiDiscard">Discard</button>
+                </div>
+              </div>
+            </section>
+            <section class="bible-section" id="bible-characters">
               <div class="bible-head"><h3>Characters</h3><button class="iconbtn sm" data-add="characters">＋</button></div>
               <div id="charList" class="entrylist"></div>
             </section>
-            <section class="bible-section">
+            <section class="bible-section" id="bible-locations">
               <div class="bible-head"><h3>Locations</h3><button class="iconbtn sm" data-add="locations">＋</button></div>
               <div id="locList" class="entrylist"></div>
             </section>
@@ -331,7 +366,7 @@
               <label>Palette (comma-separated)<input id="bi-palette" placeholder="ochre, dusty rose, sea green, cream" /></label>
               <label>The refrain — the line the book keeps coming back to<input id="bi-refrain" placeholder="…and still the light did not come on." /></label>
             </section>
-            <section class="bible-section">
+            <section class="bible-section" id="bible-meta">
               <label>Timeline events<textarea id="bi-events" rows="4"></textarea></label>
               <label>Themes (comma-separated)<input id="bi-themes" /></label>
               <label>Tone<input id="bi-tone" placeholder="Cold rain on paper. Precise, restrained, faintly cruel." /></label>
@@ -358,49 +393,55 @@
               <li class="pipe-step" id="stage3"><b>3</b><span>Revision plan</span></li>
               <li class="pipe-step" id="stage4"><b>4</b><span>Verify &amp; apply</span></li>
             </ol>
-            <div class="card">
-              <fieldset id="reviewForm">
-                <label>Editorial brief for this book
-                  <textarea id="reviewBrief" rows="3" maxlength="2000" placeholder="Track when Anna learns the truth. Flag repeated reveals and slow scene openings."></textarea>
-                </label>
-                <div class="review-fields">
-                  <label>Review scope<select id="reviewScope"></select></label>
-                  <label>Section size in tokens<input type="number" id="reviewSize" min="128" max="131072" required></label>
+            <div class="review-layout">
+              <div class="review-controls">
+                <div class="card">
+                  <fieldset id="reviewForm">
+                    <label>Editorial brief for this book
+                      <textarea id="reviewBrief" rows="3" maxlength="2000" placeholder="Track when Anna learns the truth. Flag repeated reveals and slow scene openings."></textarea>
+                    </label>
+                    <div class="review-fields">
+                      <label>Review scope<select id="reviewScope"></select></label>
+                      <label>Section size in tokens<input type="number" id="reviewSize" min="128" max="131072" required></label>
+                    </div>
+                    <div class="lens-group">
+                      <span class="side-label">Editorial lenses (Stage 2)</span>
+                      <div class="lens-grid" id="reviewLenses">
+                        <label class="lens-pill"><input type="checkbox" value="continuity" checked><span>Continuity &amp; Canon</span></label>
+                        <label class="lens-pill"><input type="checkbox" value="pacing" checked><span>Pacing &amp; Structure</span></label>
+                        <label class="lens-pill"><input type="checkbox" value="voice" checked><span>Character &amp; Voice</span></label>
+                        <label class="lens-pill"><input type="checkbox" value="line"><span>Line &amp; Craft</span></label>
+                        <label class="lens-pill"><input type="checkbox" value="classic"><span>Classic summary</span></label>
+                      </div>
+                    </div>
+                    <p class="sethint" id="reviewEstimate"></p>
+                    <p class="sethint" style="margin-top:-8px"><button type="button" class="linkbtn" id="reviewModelSettings">Adjust review model, tokens &amp; thinking →</button></p>
+                    <div class="backup-buttons">
+                      <button class="btn ghost" id="memoryRun">1. Build story memory</button>
+                      <button class="btn primary" id="reviewRun">2. Run editorial desk</button>
+                      <button class="btn gold-ghost" id="planRevisionsRun">3. Synthesize revision plan</button>
+                    </div>
+                    <details class="report" id="rewritePanel">
+                      <summary>4. Revise from plan &amp; notes</summary>
+                      <label>Additional instructions for the selected scope<textarea rows="3" id="revisionBrief" maxlength="2000" placeholder="Change the ship’s name to Meridian. Keep the narrator’s dry humor."></textarea></label>
+                      <label class="setcheck"><input type="checkbox" id="reviewVerify" checked> Self-verify each revised section against notes &amp; canon (1 bounded repair if needed)</label>
+                      <p class="sethint" id="revisionEstimate"></p>
+                      <p class="sethint" style="margin-top:-8px"><button type="button" class="linkbtn" id="refineModelSettings">Adjust rewrite model, tokens &amp; thinking →</button></p>
+                      <button class="btn gold-ghost" id="revisionRun">Prepare verified revisions</button>
+                    </details>
+                  </fieldset>
+                  <button class="btn ghost" id="reviewStop" hidden>Stop</button>
+                  <p id="reviewStatus" role="status"></p>
                 </div>
-                <div class="lens-group">
-                  <span class="side-label">Editorial lenses (Stage 2)</span>
-                  <div class="lens-grid" id="reviewLenses">
-                    <label class="lens-pill"><input type="checkbox" value="continuity" checked><span>Continuity &amp; Canon</span></label>
-                    <label class="lens-pill"><input type="checkbox" value="pacing" checked><span>Pacing &amp; Structure</span></label>
-                    <label class="lens-pill"><input type="checkbox" value="voice" checked><span>Character &amp; Voice</span></label>
-                    <label class="lens-pill"><input type="checkbox" value="line"><span>Line &amp; Craft</span></label>
-                    <label class="lens-pill"><input type="checkbox" value="classic"><span>Classic summary</span></label>
-                  </div>
-                </div>
-                <p class="sethint" id="reviewEstimate"></p>
-                <p class="sethint" style="margin-top:-8px"><button type="button" class="linkbtn" id="reviewModelSettings">Adjust review model, tokens &amp; thinking →</button></p>
-                <div class="backup-buttons">
-                  <button class="btn ghost" id="memoryRun">1. Build story memory</button>
-                  <button class="btn primary" id="reviewRun">2. Run editorial desk</button>
-                  <button class="btn gold-ghost" id="planRevisionsRun">3. Synthesize revision plan</button>
-                </div>
-                <details class="report" id="rewritePanel">
-                  <summary>4. Revise from plan &amp; notes</summary>
-                  <label>Additional instructions for the selected scope<textarea rows="3" id="revisionBrief" maxlength="2000" placeholder="Change the ship’s name to Meridian. Keep the narrator’s dry humor."></textarea></label>
-                  <label class="setcheck"><input type="checkbox" id="reviewVerify" checked> Self-verify each revised section against notes &amp; canon (1 bounded repair if needed)</label>
-                  <p class="sethint" id="revisionEstimate"></p>
-                  <p class="sethint" style="margin-top:-8px"><button type="button" class="linkbtn" id="refineModelSettings">Adjust rewrite model, tokens &amp; thinking →</button></p>
-                  <button class="btn gold-ghost" id="revisionRun">Prepare verified revisions</button>
-                </details>
-              </fieldset>
-              <button class="btn ghost" id="reviewStop" hidden>Stop</button>
-              <p id="reviewStatus" role="status"></p>
+              </div>
+              <div class="review-results">
+                <div id="revisionList"></div>
+                <div id="revisionPlanList"></div>
+                <div id="deskList"></div>
+                <div id="memoryList"></div>
+                <div id="reviewList"></div>
+              </div>
             </div>
-            <div id="revisionPlanList"></div>
-            <div id="revisionList"></div>
-            <div id="deskList"></div>
-            <div id="memoryList"></div>
-            <div id="reviewList"></div>
           </div>
         </section>
 
@@ -661,7 +702,7 @@
         <h3>Editor</h3>
         <div class="setrow slider"><span>Font size</span><input type="range" id="set-fs" min="14" max="26" step="1"><output id="out-fs"></output></div>
         <div class="setrow slider"><span>Line height</span><input type="range" id="set-lh" min="1.3" max="2.2" step="0.02"><output id="out-lh"></output></div>
-        <div class="setrow slider"><span>Line width <em>(characters)</em></span><input type="range" id="set-measure" min="45" max="110" step="1"><output id="out-measure"></output></div>
+        <div class="setrow slider"><span>Line width <em>(characters)</em></span><input type="range" id="set-measure" min="45" max="135" step="1"><output id="out-measure"></output></div>
         <label class="setcheck"><input type="checkbox" id="set-spell"> Spellcheck while writing</label>
       </section>
 

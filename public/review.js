@@ -69,9 +69,10 @@ export function storyContext(book, reports, position, tokens) {
   ].join('\n');
 }
 
-export function setupReview({ state, api, flush, edit, toast }) {
+export function setupReview({ state, api, flush, edit, toast, onTask }) {
   let operation;
   let deskFilter = 'all';
+  let showResolved = false;
   const list = $('reviewList');
   const desk = $('deskList');
   const planList = $('revisionPlanList');
@@ -170,9 +171,17 @@ export function setupReview({ state, api, flush, edit, toast }) {
     scope.replaceChildren(new Option('Entire manuscript', ''));
     all.forEach((ch, i) => scope.add(new Option((i + 1) + '. ' + ch.title, ch.id)));
     if (all.some(ch => ch.id === data.scope)) scope.value = data.scope;
-    status.textContent = '';
+    // Keep live progress visible if returning to Review while a background job runs.
+    if (!operation) status.textContent = '';
     statusLine();
     results();
+  }
+
+  function openForChapter(chapterId) {
+    if (!state.book) return;
+    state.book.review ||= {};
+    state.book.review.scope = chapterId || '';
+    render();
   }
 
   function basis(book) {
@@ -217,12 +226,24 @@ export function setupReview({ state, api, flush, edit, toast }) {
     const book = state.book;
     const data = book.review;
     renderLedger(book, memory, () => {
-      status.textContent = 'Memory edited. Save review to keep it. The next pass rebuilds later chapters.';
+      status.textContent = 'Memory edited. Save review to keep it. Run Stage 1 to refresh dependent chapters.';
     });
+    const staleMemCount = book.outline.chapters.filter(ch => {
+      const m = data.memory?.[ch.id];
+      return m?.facts && m.source !== fingerprint(ch.content);
+    }).length;
+    if (staleMemCount > 0) {
+      const note = document.createElement('p');
+      note.className = 'submeta';
+      note.textContent = `${staleMemCount} chapter${staleMemCount === 1 ? '' : 's'} edited since memory was built — click "1. Build story memory" when you want to refresh cross-chapter memory.`;
+      memory.prepend(note);
+    }
     renderDeskFindings(book, desk, {
       filter: deskFilter,
+      showResolved,
       busy: !!operation,
       onFilter: (next) => { deskFilter = next; results(); },
+      onToggleResolvedView: (next) => { showResolved = next; results(); },
       onToggle: (chId, findingId, checked) => {
         const entry = data.desk?.[chId];
         for (const pass of Object.values(entry?.lenses || {})) {
@@ -231,7 +252,24 @@ export function setupReview({ state, api, flush, edit, toast }) {
             if (found) found.included = checked;
           }
         }
+        save(book).catch(() => {});
         statusLine();
+      },
+      onResolve: async (chId, findingId, resolved) => {
+        const entry = data.desk?.[chId];
+        for (const pass of Object.values(entry?.lenses || {})) {
+          for (const part of pass.parts || []) {
+            const found = (part.findings || []).find(f => f.id === findingId);
+            if (found) {
+              found.resolved = resolved;
+              if (resolved) found.included = false;
+            }
+          }
+        }
+        await save(book);
+        results();
+        statusLine();
+        toast(resolved ? 'Finding marked resolved.' : 'Finding reopened.', 'ok');
       },
       onBulkSelect: (mode) => {
         for (const ch of book.outline.chapters) {
@@ -240,6 +278,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
           for (const pass of Object.values(entry?.lenses || {})) {
             for (const part of pass.parts || []) {
               for (const f of part.findings || []) {
+                if (f.resolved) continue;
                 f.included = mode === 'all' ? true
                   : mode === 'none' ? false
                   : mode === 'high' ? f.severity === 'high'
@@ -248,6 +287,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
             }
           }
         }
+        save(book).catch(() => {});
         results();
         statusLine();
       },
@@ -255,17 +295,21 @@ export function setupReview({ state, api, flush, edit, toast }) {
         await save(book);
         edit(chId, part);
       },
+      onFixWithAi: async (chId, part) => {
+        await save(book);
+        edit(chId, { ...part, autoRun: true });
+      },
+      onReReviewChapter: (chId) => run('review', chId),
     });
     renderRevisionPlan(book, planList, {
       busy: !!operation,
       onChange: () => { statusLine(); },
-      onSendToRevise: () => {
-        $('rewritePanel').open = true;
-        $('rewritePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
-        statusLine();
-      },
+      onOpenChapter: (chId) => edit(chId, null),
+      onRunStage4: () => run('revise'),
     });
-    renderBatch(book, batch, applyChapter, applyAll);
+    renderBatch(book, batch, applyChapter, applyAll, {
+      onOpenChapter: (chId) => edit(chId, null),
+    });
 
     const current = basis(book);
     const expanded = new Set([...list.querySelectorAll('details[open]')].map(node => node.dataset.chapter));
@@ -360,9 +404,10 @@ export function setupReview({ state, api, flush, edit, toast }) {
   if (synthesize) synthesize.onclick = () => run('plan');
   revise.onclick = () => run('revise');
 
-  async function run(mode) {
+  async function run(mode, overrideScope) {
     if (operation) return;
     const book = state.book;
+    const activeScope = overrideScope !== undefined ? overrideScope : scope.value;
     const b = limits();
     if (!localModel(b.model)) return toast('Choose a local review model.', 'err');
     if (!count.reportValidity() || !brief.reportValidity()) return;
@@ -379,6 +424,11 @@ export function setupReview({ state, api, flush, edit, toast }) {
     $('saveReview').disabled = true;
     $('settingsBtn').disabled = $('modelSelect').disabled = true;
     const previous = [];
+    const emit = (label) => {
+      status.textContent = label;
+      onTask?.({ label, view: 'review', stop: () => controller.abort() });
+    };
+    let doneMessage = '';
 
     try {
       await flush();
@@ -386,7 +436,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
       const helpers = {
         book, save, chunks, b,
         progress(action, ch, i, total) {
-          status.textContent = action + ' ' + ch.title + ' · section ' + (i + 1) + ' of ' + total;
+          emit(action + ' ' + ch.title + ' · section ' + (i + 1) + ' of ' + total);
         },
         async request(action, body) {
           controller.signal.throwIfAborted();
@@ -400,21 +450,29 @@ export function setupReview({ state, api, flush, edit, toast }) {
         await synthesizeRevisionPlan({
           book,
           b,
-          scope: scope.value,
+          scope: activeScope,
           request: helpers.request,
           progress: helpers.progress,
           save,
         });
         $('rewritePanel').open = true;
-        status.textContent = 'Revision plan ready. Review directives below, then run Stage 4.';
+        doneMessage = 'Revision plan ready. Review directives or click Prepare verified revisions.';
+        status.textContent = doneMessage;
         return;
       }
 
-      await buildMemory(helpers);
+      // Stage 1 explicitly rebuilds changed chapters; Stages 2 & 4 only fill missing memory
+      // so revising Chapter 2 never loops back to re-summarize Chapter 1.
+      await buildMemory({
+        ...helpers,
+        onlyMissing: mode !== 'memory',
+        scope: mode === 'memory' ? '' : activeScope,
+      });
       controller.signal.throwIfAborted();
       const memoryKey = fingerprint(JSON.stringify(data.memory));
       if (mode === 'memory') {
-        status.textContent = 'Story memory is up to date. Open a chapter below to inspect it.';
+        doneMessage = 'Story memory is up to date.';
+        status.textContent = doneMessage + ' Open a chapter below to inspect it.';
         return;
       }
       if (mode === 'revise') {
@@ -423,13 +481,18 @@ export function setupReview({ state, api, flush, edit, toast }) {
           ...helpers,
           b: refine(),
           size: sectionLimit(b),
-          scope: scope.value,
+          scope: activeScope,
           split: sections,
           basis: outlineKey,
           verify,
           verifyBudget: b,
         });
-        status.textContent = ready ? 'Preview ready. Inspect diffs and apply by chapter.' : 'Kept the existing preview.';
+        doneMessage = ready ? 'Revision markups ready to inspect and apply.' : 'Kept the existing preview.';
+        status.textContent = doneMessage;
+        if (ready && state.book === book && state.view === 'review') {
+          results();
+          $('revisionList').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
         return;
       }
 
@@ -440,7 +503,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
         await runSpecialistDesk({
           ...helpers,
           lenses: specialistLenses,
-          scope: scope.value,
+          scope: activeScope,
           basis: outlineKey,
           contextFor: (idx, prevParts) => clip(storyContext(book, prevParts, idx, available), available),
         });
@@ -453,8 +516,8 @@ export function setupReview({ state, api, flush, edit, toast }) {
           const source = fingerprint(ch.content);
           const signature = JSON.stringify([memoryKey, b, count.value, data.brief, source, outlineKey]);
           let entry = data.chapters[ch.id];
-          if (scope.value && scope.value !== ch.id) {
-            if (index < all.findIndex(c => c.id === scope.value) && entry?.source === source) previous.push(...entry.parts);
+          if (activeScope && activeScope !== ch.id) {
+            if (index < all.findIndex(c => c.id === activeScope) && entry?.source === source) previous.push(...entry.parts);
             continue;
           }
           if (entry?.signature !== signature) {
@@ -467,7 +530,7 @@ export function setupReview({ state, api, flush, edit, toast }) {
           previous.push(...entry.parts);
           for (let i = entry.parts.length; i < parts.length; i++) {
             const { start, end } = parts[i];
-            status.textContent = 'Reviewing ' + ch.title + ' · section ' + (i + 1) + ' of ' + parts.length;
+            emit('Reviewing ' + ch.title + ' · section ' + (i + 1) + ' of ' + parts.length);
             const available = Math.floor((b.context - b.output - 1024) * 0.39);
             const context = clip(storyContext(book, previous, index, available), available);
             const report = await api('/review/section', {
@@ -485,11 +548,13 @@ export function setupReview({ state, api, flush, edit, toast }) {
           }
         }
       }
-      status.textContent = specialistLenses.length
-        ? 'Editorial desk passes complete. Review findings below, then synthesize a revision plan.'
-        : 'Review complete. Open a chapter below to edit the notes.';
+      doneMessage = specialistLenses.length
+        ? 'Editorial desk passes complete. Review findings or synthesize a revision plan.'
+        : 'Review complete.';
+      status.textContent = doneMessage;
     } catch (e) {
-      status.textContent = controller.signal.aborted ? 'Stopped. Saved sections are ready to resume.' : status.textContent + ' · ' + e.message;
+      doneMessage = controller.signal.aborted ? 'Stopped. Saved sections are ready to resume.' : status.textContent + ' · ' + e.message;
+      status.textContent = doneMessage;
     } finally {
       operation = null;
       form.disabled = false;
@@ -497,8 +562,9 @@ export function setupReview({ state, api, flush, edit, toast }) {
       memory.inert = list.inert = batch.inert = desk.inert = planList.inert = false;
       $('saveReview').disabled = false;
       $('settingsBtn').disabled = $('modelSelect').disabled = false;
+      onTask?.(null, { doneMessage, isError: !controller.signal.aborted && /·/.test(doneMessage) && !doneMessage.startsWith('Stopped') && !doneMessage.startsWith('Revision') && !doneMessage.startsWith('Editorial') && !doneMessage.startsWith('Review') && !doneMessage.startsWith('Story memory') });
       if (book === state.book) { results(); statusLine(); }
     }
   }
-  return { render, refresh: statusLine, save, stop: () => operation?.abort(), busy: () => !!operation };
+  return { render, refresh: statusLine, save, openForChapter, stop: () => operation?.abort(), busy: () => !!operation };
 }

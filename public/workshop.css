@@ -41,7 +41,7 @@
 }
 
 #modelProfiles .model-task select { max-width: 100%; text-overflow: ellipsis; }
-#view-review .pane { max-width: 860px; }
+#view-review .pane { max-width: min(1560px, 100%); }
 #view-review .report summary { font-weight: 600; }
 #reviewList textarea { resize: vertical; }
 #reviewStatus:empty { display: none; }
@@ -296,4 +296,57 @@
 }
 @media (max-width: 860px) {
   dialog.modal { width: 100%; max-width: 100vw; max-height: 100dvh; height: 100dvh; border-radius: 0; border: none; }
+}
+
+/* ================= GLOBAL ACTIVITY PILL ================= */
+.activity-pill {
+  display: inline-flex; align-items: center; gap: 7px;
+  background: var(--wash); border: 1px solid var(--active-line); border-radius: 999px;
+  padding: 3px 6px 3px 10px; max-width: min(360px, 38vw); min-width: 0;
+}
+.activity-jump {
+  background: none; border: none; color: var(--gold); font-size: 11.5px; font-weight: 600;
+  cursor: pointer; padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  min-width: 0; max-width: 100%;
+}
+.activity-jump:hover { text-decoration: underline; }
+
+/* ================= WIDE-SCREEN EDITORIAL, BIBLE & CROSS-LINKS ================= */
+.review-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.review-results { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.review-controls { min-width: 0; }
+@media (min-width: 1360px) {
+  .review-layout { grid-template-columns: minmax(380px, 450px) minmax(0, 1fr); align-items: start; }
+  .review-controls { position: sticky; top: 18px; }
+}
+@media (min-width: 1200px) {
+  #view-bible .entrylist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+}
+.chapter-head-row { display: flex; align-items: center; gap: 12px; }
+.chapter-head-row .chapter-title-input { flex: 1; min-width: 0; }
+.chapter-head-row .btn { flex-shrink: 0; }
+.finding-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
+.finding-card.resolved { opacity: .62; }
+.plan-heading { display: block; font-family: var(--serif); font-size: 15px; color: var(--ink); margin-bottom: 2px; }
+.batch-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+.bible-ai-card { margin-bottom: 18px; border-color: var(--active-line); }
+.bible-ai-card h3 { margin: 0 0 3px; font-family: var(--serif); font-size: 17px; }
+.bible-ai-card p { margin: 0 0 10px; }
+.bible-ai-preview {
+  margin-top: 12px; padding: 12px; border-radius: 9px;
+  background: var(--surface-input); border: 1px solid var(--active-line);
+}
+.bible-diff-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; max-height: 260px; overflow-y: auto; }
+.bible-diff-row { font-size: 12.5px; line-height: 1.45; color: var(--ink-dim); padding: 6px 8px; border-radius: 6px; background: var(--panel-2); }
+.bible-diff-row b { color: var(--gold); }
+.memrow-btn {
+  width: 100%; background: none; border: none; color: inherit; cursor: pointer;
+  padding: 4px 6px; border-radius: 7px; font: inherit; text-align: left;
+}
+.memrow-btn:hover { background: var(--surface-hover); }
+.icard-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 9px; }
+.icard-foot .iw { margin-top: 0; }
+@media (max-width: 720px) {
+  .activity-pill { max-width: 170px; }
+  .chapter-head-row { flex-wrap: wrap; }
 }
