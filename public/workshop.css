@@ -350,3 +350,31 @@
   .activity-pill { max-width: 170px; }
   .chapter-head-row { flex-wrap: wrap; }
 }
+
+/* ================= EDITORIAL DESK CLEANUP ================= */
+.cleanup-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; background: var(--card); border: 1px solid var(--line-soft); border-radius: 10px;
+}
+.cleanup-bar[hidden] { display: none; }
+.cleanup-summary { font-size: 12.5px; color: var(--ink-dim); line-height: 1.4; }
+.cleanup-summary strong { color: var(--ink); }
+.cleanup-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.plan-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.plan-completed {
+  background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 8px;
+  padding: 8px 10px; font-size: 12.5px;
+}
+.plan-completed summary { cursor: pointer; color: var(--ink-dim); font-weight: 600; }
+.plan-completed-item {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+  padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--line-soft); color: var(--ink-dim);
+}
+.plan-completed-item .plan-completed-text { flex: 1 1 220px; text-decoration: line-through; }
+.batch-archive { border-style: dashed; opacity: .92; }
+.batch-done-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; border-radius: 9px; border: 1px solid var(--green);
+  background: rgba(118,155,115,.1); font-size: 12.5px; color: var(--ink); margin: 8px 0;
+}
+.desk-ch-actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0 4px; }

@@ -264,7 +264,7 @@ export function revisedText(original, parts) {
 function effectiveNotesForChapter(data, chId) {
   const base = (data.revisionBrief || '').trim();
   const directives = (data.plan?.directives || [])
-    .filter(d => d.approved !== false && (d.chapterId === chId || d.chapterId === 'all'))
+    .filter(d => d.approved !== false && !d.completed && (d.directive || '').trim() && (d.chapterId === chId || d.chapterId === 'all'))
     .map(d => `- [${d.category || 'Edit'}] ${d.directive}`);
   if (!directives.length) return base;
   const planBlock = 'Chapter directives:\n' + directives.join('\n');
@@ -272,17 +272,437 @@ function effectiveNotesForChapter(data, chId) {
   return combined.slice(0, 2000);
 }
 
+function batchHasUndoOrPending(book) {
+  const chapters = book.review?.batch?.chapters || {};
+  const byId = new Map((book.outline?.chapters || []).map(ch => [ch.id, ch]));
+  for (const [chId, entry] of Object.entries(chapters)) {
+    const ch = byId.get(chId);
+    if (ch && (entry.applied ?? entry.original) === ch.content) return true;
+  }
+  return false;
+}
+
+export function setFindingResolved(book, chId, findingId, resolved) {
+  const entry = book.review?.desk?.[chId];
+  if (!entry?.lenses) return false;
+  for (const pass of Object.values(entry.lenses)) {
+    for (const part of pass.parts || []) {
+      const found = (part.findings || []).find(f => f.id === findingId);
+      if (found) {
+        if (resolved) {
+          found.resolved = true;
+          found.included = false;
+        } else {
+          delete found.resolved;
+          delete found.resolvedByRevision;
+          found.included = true;
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function markChapterRevisionApplied(book, chId, { undo = false, autoClean = true } = {}) {
+  const data = book.review || {};
+  const batch = data.batch;
+  const entry = batch?.chapters?.[chId];
+  const ch = (book.outline?.chapters || []).find(c => c.id === chId);
+  if (!entry || !ch) return { resolvedFindings: 0, completedDirectives: 0, clearedReports: 0 };
+
+  if (undo) delete entry.applied;
+  else entry.applied = ch.content;
+
+  if (!autoClean) return { resolvedFindings: 0, completedDirectives: 0, clearedReports: 0 };
+
+  const batchKey = batch.key || 'batch';
+  let resolvedFindings = 0;
+  let completedDirectives = 0;
+  let clearedReports = 0;
+
+  if (!undo) {
+    const deskEntry = data.desk?.[chId];
+    for (const pass of Object.values(deskEntry?.lenses || {})) {
+      for (const part of pass.parts || []) {
+        for (const f of part.findings || []) {
+          if (!f.resolved && f.included !== false) {
+            f.resolved = true;
+            f.included = false;
+            f.resolvedByRevision = batchKey;
+            resolvedFindings++;
+          }
+        }
+      }
+    }
+
+    const directives = data.plan?.directives || [];
+    for (const d of directives) {
+      if (d.chapterId === chId && d.approved !== false && !d.completed) {
+        d.completed = true;
+        d.completedByRevision = batchKey;
+        d.completedChapter = chId;
+        completedDirectives++;
+      }
+    }
+    const nonEmptyChapters = (book.outline?.chapters || []).filter(c => (c.content || '').trim());
+    const allApplied = nonEmptyChapters.length > 0 && nonEmptyChapters.every(c => batch.chapters?.[c.id]?.applied === c.content);
+    if (allApplied) {
+      for (const d of directives) {
+        if (d.chapterId === 'all' && d.approved !== false && !d.completed) {
+          d.completed = true;
+          d.completedByRevision = batchKey;
+          d.completedChapter = 'all';
+          completedDirectives++;
+        }
+      }
+    }
+
+    if (data.chapters?.[chId]) {
+      delete data.chapters[chId];
+      clearedReports++;
+    }
+    if (data.savedNotes?.[chId]) {
+      delete data.savedNotes[chId];
+      if (!Object.keys(data.savedNotes).length) delete data.savedNotes;
+    }
+  } else {
+    const deskEntry = data.desk?.[chId];
+    for (const pass of Object.values(deskEntry?.lenses || {})) {
+      for (const part of pass.parts || []) {
+        for (const f of part.findings || []) {
+          if (f.resolvedByRevision === batchKey) {
+            delete f.resolved;
+            delete f.resolvedByRevision;
+            f.included = true;
+            resolvedFindings++;
+          }
+        }
+      }
+    }
+    for (const d of data.plan?.directives || []) {
+      if (d.completedByRevision === batchKey && (d.completedChapter === chId || d.completedChapter === 'all')) {
+        delete d.completed;
+        delete d.completedByRevision;
+        delete d.completedChapter;
+        completedDirectives++;
+      }
+    }
+  }
+
+  return { resolvedFindings, completedDirectives, clearedReports };
+}
+
+function countDeskFindings(entry) {
+  let count = 0;
+  for (const pass of Object.values(entry?.lenses || {})) {
+    for (const part of pass.parts || []) count += (part.findings || []).length;
+  }
+  return count;
+}
+
+function pruneDeskChapter(desk, chId, ch, { removeResolved = false, removeStale = false } = {}) {
+  const entry = desk?.[chId];
+  if (!entry) return { removedFindings: 0, removedChapter: false };
+  if (!ch) {
+    const removedFindings = countDeskFindings(entry);
+    delete desk[chId];
+    return { removedFindings, removedChapter: true };
+  }
+  const stale = entry.source !== fingerprint(ch.content || '');
+  if (removeStale && stale) {
+    const removedFindings = countDeskFindings(entry);
+    delete desk[chId];
+    return { removedFindings, removedChapter: true };
+  }
+  let removedFindings = 0;
+  if (removeResolved) {
+    for (const [lensId, pass] of Object.entries(entry.lenses || {})) {
+      let openInPass = 0;
+      for (const part of pass.parts || []) {
+        const list = part.findings || [];
+        const kept = list.filter(f => !f.resolved);
+        removedFindings += list.length - kept.length;
+        part.findings = kept;
+        openInPass += kept.length;
+      }
+      if (openInPass === 0 && (stale || (pass.parts || []).length >= (pass.total || 0))) {
+        delete entry.lenses[lensId];
+      }
+    }
+    if (!Object.keys(entry.lenses || {}).length) {
+      delete desk[chId];
+      return { removedFindings, removedChapter: true };
+    }
+  }
+  return { removedFindings, removedChapter: false };
+}
+
+export function reviewClutterStats(book) {
+  const data = book.review || {};
+  const byId = new Map((book.outline?.chapters || []).map(ch => [ch.id, ch]));
+  let appliedRevisions = 0;
+  let staleRevisions = 0;
+  let pendingRevisions = 0;
+  for (const [chId, entry] of Object.entries(data.batch?.chapters || {})) {
+    const ch = byId.get(chId);
+    if (!ch || (entry.applied ?? entry.original) !== ch.content) staleRevisions++;
+    else if (entry.applied !== undefined) appliedRevisions++;
+    else pendingRevisions++;
+  }
+
+  let completedDirectives = 0;
+  let activeDirectives = 0;
+  for (const d of data.plan?.directives || []) {
+    const orphaned = d.chapterId && d.chapterId !== 'all' && !byId.has(d.chapterId);
+    if (d.completed || orphaned) completedDirectives++;
+    else activeDirectives++;
+  }
+
+  let resolvedFindings = 0;
+  let openFindings = 0;
+  let staleDeskChapters = 0;
+  for (const [chId, entry] of Object.entries(data.desk || {})) {
+    const ch = byId.get(chId);
+    if (!ch || entry.source !== fingerprint(ch.content || '')) staleDeskChapters++;
+    for (const pass of Object.values(entry?.lenses || {})) {
+      for (const part of pass.parts || []) {
+        for (const f of part.findings || []) {
+          if (f.resolved) resolvedFindings++;
+          else openFindings++;
+        }
+      }
+    }
+  }
+
+  let staleClassicReports = 0;
+  let classicReports = 0;
+  for (const [chId, entry] of Object.entries(data.chapters || {})) {
+    const ch = byId.get(chId);
+    classicReports++;
+    if (!ch || entry.source !== fingerprint(ch.content || '') || entry.brief !== data.brief) staleClassicReports++;
+  }
+
+  const savedNotes = Object.keys(data.savedNotes || {}).length;
+  const totalCleanable = appliedRevisions + staleRevisions + completedDirectives + resolvedFindings + staleClassicReports + savedNotes;
+  const totalAll = appliedRevisions + staleRevisions + pendingRevisions + completedDirectives + activeDirectives + resolvedFindings + openFindings + classicReports + savedNotes;
+
+  return {
+    appliedRevisions,
+    staleRevisions,
+    pendingRevisions,
+    completedDirectives,
+    activeDirectives,
+    resolvedFindings,
+    openFindings,
+    staleDeskChapters,
+    staleClassicReports,
+    classicReports,
+    savedNotes,
+    totalCleanable,
+    totalAll,
+  };
+}
+
+export function dismissBatchChapter(book, chId, { purgeResolved = true } = {}) {
+  const data = book.review || {};
+  let removedRevisions = 0;
+  let removedDirectives = 0;
+  let removedFindings = 0;
+
+  if (data.batch?.chapters?.[chId]) {
+    delete data.batch.chapters[chId];
+    removedRevisions = 1;
+    if (!Object.keys(data.batch.chapters).length) delete data.batch;
+  }
+
+  if (purgeResolved) {
+    const ch = (book.outline?.chapters || []).find(c => c.id === chId);
+    if (data.desk?.[chId]) {
+      const pruned = pruneDeskChapter(data.desk, chId, ch, { removeResolved: true });
+      removedFindings += pruned.removedFindings;
+      if (!Object.keys(data.desk).length) delete data.desk;
+    }
+    if (data.plan?.directives) {
+      const before = data.plan.directives.length;
+      data.plan.directives = data.plan.directives.filter(d =>
+        !(d.completed && (d.chapterId === chId || (d.chapterId === 'all' && !data.batch))));
+      removedDirectives += before - data.plan.directives.length;
+      if (!data.plan.directives.length) delete data.plan;
+    }
+  }
+
+  return {
+    removedRevisions,
+    removedDirectives,
+    removedFindings,
+    total: removedRevisions + removedDirectives + removedFindings,
+  };
+}
+
+export function cleanupReview(book, mode = 'finished', scope = '') {
+  const data = book.review || {};
+  const byId = new Map((book.outline?.chapters || []).map(ch => [ch.id, ch]));
+  let removedRevisions = 0;
+  let removedDirectives = 0;
+  let removedFindings = 0;
+  let removedReports = 0;
+  let removedSavedNotes = 0;
+
+  if (mode === 'all') {
+    removedRevisions = Object.keys(data.batch?.chapters || {}).length;
+    removedDirectives = (data.plan?.directives || []).length;
+    for (const entry of Object.values(data.desk || {})) removedFindings += countDeskFindings(entry);
+    removedReports = Object.keys(data.chapters || {}).length;
+    removedSavedNotes = Object.keys(data.savedNotes || {}).length;
+    delete data.batch;
+    delete data.plan;
+    delete data.desk;
+    delete data.chapters;
+    delete data.savedNotes;
+  } else if (mode === 'chapter' && scope) {
+    if (data.batch?.chapters?.[scope]) {
+      delete data.batch.chapters[scope];
+      removedRevisions = 1;
+      if (!Object.keys(data.batch.chapters).length) delete data.batch;
+    }
+    if (data.plan?.directives) {
+      const before = data.plan.directives.length;
+      data.plan.directives = data.plan.directives.filter(d => d.chapterId !== scope);
+      removedDirectives = before - data.plan.directives.length;
+      if (!data.plan.directives.length) delete data.plan;
+    }
+    if (data.desk?.[scope]) {
+      removedFindings = countDeskFindings(data.desk[scope]);
+      delete data.desk[scope];
+      if (!Object.keys(data.desk).length) delete data.desk;
+    }
+    if (data.chapters?.[scope]) {
+      delete data.chapters[scope];
+      removedReports = 1;
+    }
+    if (data.savedNotes?.[scope]) {
+      delete data.savedNotes[scope];
+      removedSavedNotes = 1;
+      if (!Object.keys(data.savedNotes).length) delete data.savedNotes;
+    }
+  } else if (mode === 'resolved') {
+    for (const chId of Object.keys(data.desk || {})) {
+      removedFindings += pruneDeskChapter(data.desk, chId, byId.get(chId), { removeResolved: true }).removedFindings;
+    }
+    if (data.desk && !Object.keys(data.desk).length) delete data.desk;
+    if (data.plan?.directives) {
+      const before = data.plan.directives.length;
+      data.plan.directives = data.plan.directives.filter(d => !d.completed);
+      removedDirectives = before - data.plan.directives.length;
+      if (!data.plan.directives.length) delete data.plan;
+    }
+    if (data.savedNotes) {
+      removedSavedNotes = Object.keys(data.savedNotes).length;
+      delete data.savedNotes;
+    }
+  } else if (mode === 'stale') {
+    if (data.batch?.chapters) {
+      for (const [chId, entry] of Object.entries(data.batch.chapters)) {
+        const ch = byId.get(chId);
+        if (!ch || (entry.applied ?? entry.original) !== ch.content) {
+          delete data.batch.chapters[chId];
+          removedRevisions++;
+        }
+      }
+      if (!Object.keys(data.batch.chapters).length) delete data.batch;
+    }
+    if (data.desk) {
+      for (const chId of Object.keys(data.desk)) {
+        removedFindings += pruneDeskChapter(data.desk, chId, byId.get(chId), { removeStale: true }).removedFindings;
+      }
+      if (!Object.keys(data.desk).length) delete data.desk;
+    }
+    if (data.plan?.directives) {
+      const before = data.plan.directives.length;
+      data.plan.directives = data.plan.directives.filter(d => !(d.chapterId && d.chapterId !== 'all' && !byId.has(d.chapterId)));
+      removedDirectives = before - data.plan.directives.length;
+      if (!data.plan.directives.length) delete data.plan;
+    }
+    if (data.chapters) {
+      for (const [chId, entry] of Object.entries(data.chapters)) {
+        const ch = byId.get(chId);
+        if (!ch || entry.source !== fingerprint(ch.content || '') || entry.brief !== data.brief) {
+          delete data.chapters[chId];
+          removedReports++;
+        }
+      }
+    }
+    if (data.savedNotes) {
+      removedSavedNotes = Object.keys(data.savedNotes).length;
+      delete data.savedNotes;
+    }
+  } else {
+    // 'finished' (default safe 1-click cleanup)
+    if (data.batch?.chapters) {
+      for (const [chId, entry] of Object.entries(data.batch.chapters)) {
+        const ch = byId.get(chId);
+        const stale = !ch || (entry.applied ?? entry.original) !== ch.content;
+        const applied = entry.applied !== undefined;
+        if (applied || stale) {
+          delete data.batch.chapters[chId];
+          removedRevisions++;
+        }
+      }
+      if (!Object.keys(data.batch.chapters).length) delete data.batch;
+    }
+    if (data.plan?.directives) {
+      const before = data.plan.directives.length;
+      data.plan.directives = data.plan.directives.filter(d => {
+        const orphaned = d.chapterId && d.chapterId !== 'all' && !byId.has(d.chapterId);
+        return !d.completed && !orphaned;
+      });
+      removedDirectives = before - data.plan.directives.length;
+      if (!data.plan.directives.length) delete data.plan;
+    }
+    if (data.desk) {
+      for (const chId of Object.keys(data.desk)) {
+        removedFindings += pruneDeskChapter(data.desk, chId, byId.get(chId), { removeResolved: true }).removedFindings;
+      }
+      if (!Object.keys(data.desk).length) delete data.desk;
+    }
+    if (data.chapters) {
+      for (const [chId, entry] of Object.entries(data.chapters)) {
+        const ch = byId.get(chId);
+        if (!ch || entry.source !== fingerprint(ch.content || '') || entry.brief !== data.brief) {
+          delete data.chapters[chId];
+          removedReports++;
+        }
+      }
+    }
+    if (data.savedNotes) {
+      removedSavedNotes = Object.keys(data.savedNotes).length;
+      delete data.savedNotes;
+    }
+  }
+
+  return {
+    removedRevisions,
+    removedDirectives,
+    removedFindings,
+    removedReports,
+    removedSavedNotes,
+    total: removedRevisions + removedDirectives + removedFindings + removedReports + removedSavedNotes,
+  };
+}
+
 export async function prepareRevisions({ book, b, size, scope, split, request, progress, save, basis, verify = false, verifyBudget }) {
   const data = book.review;
   const notes = (data.revisionBrief || '').trim();
-  const hasApprovedPlan = (data.plan?.directives || []).some(d => d.approved !== false);
+  const activeDirectives = (data.plan?.directives || []).filter(d => d.approved !== false && !d.completed && (d.directive || '').trim());
+  const hasApprovedPlan = activeDirectives.length > 0;
   if (!notes && !hasApprovedPlan) throw new Error('Enter the changes you want or approve directives in Stage 3 first.');
   const selected = book.outline.chapters.filter(ch => !scope || ch.id === scope);
   const selectedKey = selected.map(ch => [ch.id, fingerprint(ch.content || '')]);
-  const planKey = hasApprovedPlan ? data.plan.directives.filter(d => d.approved !== false) : [];
+  const planKey = hasApprovedPlan ? activeDirectives : [];
   const key = fingerprint(JSON.stringify([b, size, notes, planKey, scope, basis, selectedKey, data.memory, !!verify]));
   if (data.batch?.key !== key) {
-    if (data.batch && !confirm('Replace the previous revision preview and its undo history? Applied prose stays in the manuscript.')) return false;
+    if (data.batch && batchHasUndoOrPending(book) && typeof confirm === 'function' && !confirm('Replace the previous revision preview and its undo history? Applied prose stays in the manuscript.')) return false;
     data.batch = { key, notes: notes || 'Approved Stage 3 editorial directives', model: b.model, chapters: {} };
   }
   const batch = data.batch;
@@ -395,6 +815,8 @@ export function renderDeskFindings(book, container, {
   onToggleResolvedView,
   onToggle,
   onResolve,
+  onPurgeResolved,
+  onDismissChapter,
   onBulkSelect,
   onEdit,
   onFixWithAi,
@@ -405,17 +827,21 @@ export function renderDeskFindings(book, container, {
   const desk = book.review?.desk || {};
   const allFindings = [];
   let resolvedCount = 0;
+  let clearedChapters = 0;
   for (const ch of book.outline.chapters) {
     const entry = desk[ch.id];
     if (!entry?.lenses) continue;
+    let chOpen = 0;
     for (const [lensId, pass] of Object.entries(entry.lenses)) {
       for (const part of pass.parts || []) {
         for (const f of part.findings || []) {
           if (f.resolved) resolvedCount++;
+          else chOpen++;
           if (showResolved || !f.resolved) allFindings.push({ ...f, lens: f.lens || lensId });
         }
       }
     }
+    if (chOpen === 0) clearedChapters++;
   }
   if (!Object.keys(desk).length) return;
 
@@ -444,6 +870,9 @@ export function renderDeskFindings(book, container, {
     element('span', `${counts.low} low`, 'sev-badge sev-low'),
     element('span', `Selected ${selectedCount}/${allFindings.filter(f => !f.resolved).length}`, 'submeta'),
   );
+  if (!showResolved && clearedChapters > 0) {
+    countsEl.append(element('span', `${clearedChapters} chapter${clearedChapters === 1 ? '' : 's'} clear`, 'submeta'));
+  }
   const bulk = element('div', '', 'desk-filters');
   for (const opt of [
     { id: 'high', label: 'High only' },
@@ -462,6 +891,13 @@ export function renderDeskFindings(book, container, {
     resBtn.type = 'button';
     resBtn.onclick = () => onToggleResolvedView?.(!showResolved);
     bulk.append(resBtn);
+    if (onPurgeResolved) {
+      const purgeBtn = element('button', `Purge resolved (${resolvedCount})`, 'chipbtn');
+      purgeBtn.type = 'button';
+      purgeBtn.disabled = busy;
+      purgeBtn.onclick = () => onPurgeResolved();
+      bulk.append(purgeBtn);
+    }
   }
   bar.append(countsEl, pills, bulk);
   container.append(bar);
@@ -480,19 +916,27 @@ export function renderDeskFindings(book, container, {
         }
       }
     }
-    if (!items.length && filter !== 'all') continue;
+    if (!items.length) continue;
     const row = element('details', '', 'report');
     row.open = items.some(f => f.severity === 'high' && !f.resolved);
     row.append(element('summary', `${ch.title} · ${items.length} finding${items.length === 1 ? '' : 's'}${stale ? ' · draft edited' : ''}`));
-    if (stale) {
-      const recheck = element('button', '↻ Re-check this chapter', 'btn ghost sm');
-      recheck.type = 'button';
-      recheck.disabled = busy;
-      recheck.onclick = () => onReReviewChapter?.(ch.id);
-      row.append(recheck);
-    }
-    if (!items.length) {
-      row.append(element('p', 'No open issues in the selected lenses.', 'submeta'));
+    if (stale || onDismissChapter) {
+      const chActions = element('div', '', 'desk-ch-actions');
+      if (stale) {
+        const recheck = element('button', '↻ Re-check this chapter', 'btn ghost sm');
+        recheck.type = 'button';
+        recheck.disabled = busy;
+        recheck.onclick = () => onReReviewChapter?.(ch.id);
+        chActions.append(recheck);
+      }
+      if (onDismissChapter) {
+        const clearBtn = element('button', '✕ Clear chapter notes', 'btn ghost sm');
+        clearBtn.type = 'button';
+        clearBtn.disabled = busy;
+        clearBtn.onclick = () => onDismissChapter(ch.id);
+        chActions.append(clearBtn);
+      }
+      row.append(chActions);
     }
     for (const f of items) {
       const card = element('article', '', 'finding-card' + (f.resolved ? ' resolved' : ''));
@@ -525,6 +969,7 @@ export function renderDeskFindings(book, container, {
         end: f.end,
         quote: f.quote,
         notes: `[${f.category}] ${f.suggestion}`,
+        findingId: f.id,
       };
       const openBtn = element('button', 'Open in Write', 'btn ghost sm');
       openBtn.type = 'button';
@@ -549,19 +994,48 @@ export function renderDeskFindings(book, container, {
   }
 }
 
-export function renderRevisionPlan(book, container, { onChange, onRunStage4, onOpenChapter, busy = false } = {}) {
+export function renderRevisionPlan(book, container, {
+  onChange,
+  onRunStage4,
+  onOpenChapter,
+  onClearCompleted,
+  onClearPlan,
+  onReopenDirective,
+  busy = false,
+} = {}) {
   container.replaceChildren();
   const plan = book.review?.plan;
   if (!plan?.directives?.length) return;
 
+  const active = plan.directives.filter(d => !d.completed);
+  const completed = plan.directives.filter(d => d.completed);
+
   const wrap = element('div', '', 'plan-card');
-  wrap.append(element('strong', 'Stage 3 · Revision Plan', 'plan-heading'));
+  const headBar = element('div', '', 'plan-head');
+  headBar.append(element('strong', 'Stage 3 · Revision Plan', 'plan-heading'));
+  const headActions = element('div', '', 'cleanup-actions');
+  if (completed.length > 0 && onClearCompleted) {
+    const clearDoneBtn = element('button', `Clear completed (${completed.length})`, 'btn ghost sm');
+    clearDoneBtn.type = 'button';
+    clearDoneBtn.disabled = busy;
+    clearDoneBtn.onclick = () => onClearCompleted();
+    headActions.append(clearDoneBtn);
+  }
+  if (onClearPlan) {
+    const clearPlanBtn = element('button', 'Clear plan', 'btn ghost sm');
+    clearPlanBtn.type = 'button';
+    clearPlanBtn.disabled = busy;
+    clearPlanBtn.onclick = () => onClearPlan();
+    headActions.append(clearPlanBtn);
+  }
+  if (headActions.childNodes.length) headBar.append(headActions);
+  wrap.append(headBar);
   if (plan.strategy) {
     wrap.append(element('p', plan.strategy, 'plan-strategy'));
   }
 
   const chapterMap = new Map(book.outline.chapters.map((c, i) => [c.id, `${i + 1}. ${c.title}`]));
-  for (const [idx, item] of plan.directives.entries()) {
+  for (const item of active) {
     const row = element('div', '', 'plan-directive');
     const head = element('div', '', 'plan-dir-head');
     const chk = document.createElement('input');
@@ -590,9 +1064,10 @@ export function renderRevisionPlan(book, container, { onChange, onRunStage4, onO
     rm.title = 'Remove directive';
     rm.disabled = busy;
     rm.onclick = () => {
-      plan.directives.splice(idx, 1);
+      const realIdx = plan.directives.indexOf(item);
+      if (realIdx >= 0) plan.directives.splice(realIdx, 1);
       onChange?.();
-      renderRevisionPlan(book, container, { onChange, onRunStage4, onOpenChapter, busy });
+      renderRevisionPlan(book, container, { onChange, onRunStage4, onOpenChapter, onClearCompleted, onClearPlan, onReopenDirective, busy });
     };
     head.append(rm);
     const input = document.createElement('textarea');
@@ -608,6 +1083,28 @@ export function renderRevisionPlan(book, container, { onChange, onRunStage4, onO
     wrap.append(row);
   }
 
+  if (completed.length > 0) {
+    const doneDetails = element('details', '', 'plan-completed');
+    doneDetails.append(element('summary', `Completed directives (${completed.length})`));
+    for (const item of completed) {
+      const doneRow = element('div', '', 'plan-completed-item');
+      const chLabel = item.chapterId === 'all' ? 'All chapters' : (chapterMap.get(item.chapterId) || 'Chapter');
+      doneRow.append(
+        element('span', chLabel, 'lens-tag'),
+        element('span', item.directive || item.category || 'Directive', 'plan-completed-text'),
+      );
+      if (onReopenDirective) {
+        const reopen = element('button', '↩ Reopen', 'btn ghost sm');
+        reopen.type = 'button';
+        reopen.disabled = busy;
+        reopen.onclick = () => onReopenDirective(item);
+        doneRow.append(reopen);
+      }
+      doneDetails.append(doneRow);
+    }
+    wrap.append(doneDetails);
+  }
+
   const actions = element('div', '', 'backup-buttons');
   const addBtn = element('button', '＋ Add directive', 'btn ghost sm');
   addBtn.type = 'button';
@@ -615,51 +1112,88 @@ export function renderRevisionPlan(book, container, { onChange, onRunStage4, onO
   addBtn.onclick = () => {
     plan.directives.push({ chapterId: 'all', priority: 'medium', category: 'Custom', directive: '', rationale: '', approved: true });
     onChange?.();
-    renderRevisionPlan(book, container, { onChange, onRunStage4, onOpenChapter, busy });
+    renderRevisionPlan(book, container, { onChange, onRunStage4, onOpenChapter, onClearCompleted, onClearPlan, onReopenDirective, busy });
   };
   const sendBtn = element('button', '✦ Prepare verified revisions from plan →', 'btn primary sm');
   sendBtn.type = 'button';
-  sendBtn.disabled = busy || !plan.directives.some(d => d.approved !== false && d.directive.trim());
+  sendBtn.disabled = busy || !active.some(d => d.approved !== false && (d.directive || '').trim());
   sendBtn.onclick = () => onRunStage4?.();
   actions.append(addBtn, sendBtn);
   wrap.append(actions);
   container.append(wrap);
 }
 
-export function renderBatch(book, container, apply, applyAll, { onOpenChapter } = {}) {
+export function renderBatch(book, container, apply, applyAll, {
+  onOpenChapter,
+  onDismissChapter,
+  onDismissFinished,
+  busy = false,
+} = {}) {
   container.replaceChildren();
   const batch = book.review.batch;
-  if (!batch) return;
-  const header = element('div', '', 'batch-head');
-  header.append(element('strong', 'Stage 4 · Proposed revision markups', 'plan-heading'));
-  const pending = book.outline.chapters.filter(ch => {
-    const entry = batch.chapters[ch.id];
-    return entry && entry.applied === undefined && entry.original === ch.content && entry.parts.length === entry.total;
-  });
-  if (pending.length > 1 && batch.complete) {
-    const all = element('button', 'Apply ' + pending.length + ' ready chapters', 'btn gold-ghost sm');
-    all.onclick = () => applyAll(pending);
-    header.append(all);
-  }
-  container.append(header);
-  container.append(element('p', 'Revision preview · ' + batch.model + '\n' + batch.notes, 'submeta'));
-  let openedFirst = false;
+  if (!batch?.chapters || !Object.keys(batch.chapters).length) return;
+
+  const byId = new Map(book.outline.chapters.map(ch => [ch.id, ch]));
+  const items = [];
   for (const ch of book.outline.chapters) {
     const entry = batch.chapters[ch.id];
     if (!entry) continue;
-    const row = element('details', '', 'report');
     const stale = (entry.applied ?? entry.original) !== ch.content;
     const complete = entry.total === entry.parts.length;
     const applied = entry.applied !== undefined;
-    if (!openedFirst && !stale && !applied && entry.parts.length > 0) {
-      row.open = true;
-      openedFirst = true;
+    items.push({ ch, entry, stale, applied, complete, orphaned: false });
+  }
+  for (const [chId, entry] of Object.entries(batch.chapters)) {
+    if (byId.has(chId)) continue;
+    items.push({ ch: { id: chId, title: 'Deleted chapter', content: '' }, entry, stale: true, applied: false, complete: false, orphaned: true });
+  }
+
+  const activeItems = items.filter(it => !it.applied && !it.stale);
+  const archiveItems = items.filter(it => it.applied || it.stale);
+  const pending = activeItems.filter(it => it.complete).map(it => it.ch);
+
+  const header = element('div', '', 'batch-head');
+  header.append(element('strong', 'Stage 4 · Proposed revision markups', 'plan-heading'));
+  const headActions = element('div', '', 'cleanup-actions');
+  if (pending.length > 1 && batch.complete) {
+    const all = element('button', 'Apply ' + pending.length + ' ready chapters', 'btn gold-ghost sm');
+    all.type = 'button';
+    all.disabled = busy;
+    all.onclick = () => applyAll(pending);
+    headActions.append(all);
+  }
+  if (archiveItems.length > 0 && onDismissFinished) {
+    const clearFin = element('button', `✓ Clear finished (${archiveItems.length})`, 'btn ghost sm');
+    clearFin.type = 'button';
+    clearFin.disabled = busy;
+    clearFin.onclick = () => onDismissFinished();
+    headActions.append(clearFin);
+  }
+  if (headActions.childNodes.length) header.append(headActions);
+  container.append(header);
+  container.append(element('p', 'Revision preview · ' + batch.model + '\n' + batch.notes, 'submeta'));
+
+  if (!activeItems.length && archiveItems.length > 0) {
+    const doneBanner = element('div', '', 'batch-done-banner');
+    doneBanner.append(element('span', 'All markups in this batch are applied or superseded. Applied prose is saved in your manuscript; undo stays available below until cleared.'));
+    if (onDismissFinished) {
+      const doneBtn = element('button', '✓ Clear completed batch', 'btn gold-ghost sm');
+      doneBtn.type = 'button';
+      doneBtn.disabled = busy;
+      doneBtn.onclick = () => onDismissFinished();
+      doneBanner.append(doneBtn);
     }
+    container.append(doneBanner);
+  }
+
+  function renderBatchChapterRow({ ch, entry, stale, applied, complete, orphaned }, open) {
+    const row = element('details', '', 'report');
+    row.open = open;
     row.append(element('summary', ch.title + ' · ' + entry.parts.length + '/' + entry.total +
-      (stale ? ' · draft changed' : applied ? ' · applied' : complete ? ' · ready to apply' : ' · in progress / resume')));
+      (orphaned ? ' · chapter removed' : stale ? ' · draft changed' : applied ? ' · applied' : complete ? ' · ready to apply' : ' · in progress / resume')));
     entry.parts.forEach((part, i) => {
       const box = element('article');
-      const original = entry.original.slice(part.start, part.end);
+      const original = (entry.original || '').slice(part.start, part.end);
       const stats = diffStats(original, part.text);
       const metaBar = element('div', '', 'rev-part-head');
       metaBar.append(element('b', 'Section ' + (i + 1)));
@@ -718,17 +1252,45 @@ export function renderBatch(book, container, apply, applyAll, { onOpenChapter } 
       row.append(box);
     });
     const footerActions = element('div', '', 'backup-buttons');
-    const button = element('button', applied ? 'Undo chapter revision' : 'Apply chapter', 'btn primary');
-    button.disabled = stale || !complete;
-    button.onclick = () => apply(ch, entry, applied);
-    footerActions.append(button);
-    if (onOpenChapter) {
-      const openBtn = element('button', 'Open in Write', 'btn ghost sm');
-      openBtn.type = 'button';
-      openBtn.onclick = () => onOpenChapter(ch.id);
-      footerActions.append(openBtn);
+    if (!orphaned) {
+      const button = element('button', applied ? 'Undo chapter revision' : 'Apply chapter', 'btn primary');
+      button.disabled = stale || !complete || busy;
+      button.onclick = () => apply(ch, entry, applied);
+      footerActions.append(button);
+      if (onOpenChapter) {
+        const openBtn = element('button', 'Open in Write', 'btn ghost sm');
+        openBtn.type = 'button';
+        openBtn.onclick = () => onOpenChapter(ch.id);
+        footerActions.append(openBtn);
+      }
+    }
+    if (onDismissChapter) {
+      const rmBtn = element('button', '✕ Remove', 'btn ghost sm');
+      rmBtn.type = 'button';
+      rmBtn.disabled = busy;
+      rmBtn.onclick = () => onDismissChapter(ch.id, { applied, stale });
+      footerActions.append(rmBtn);
     }
     row.append(footerActions);
-    container.append(row);
+    return row;
+  }
+
+  let openedFirst = false;
+  for (const item of activeItems) {
+    const open = !openedFirst && item.entry.parts.length > 0;
+    if (open) openedFirst = true;
+    container.append(renderBatchChapterRow(item, open));
+  }
+
+  if (archiveItems.length > 0) {
+    const appliedCount = archiveItems.filter(it => it.applied && !it.stale).length;
+    const staleCount = archiveItems.filter(it => it.stale).length;
+    const bits = [];
+    if (appliedCount) bits.push(`${appliedCount} applied`);
+    if (staleCount) bits.push(`${staleCount} draft changed`);
+    const archive = element('details', '', 'report batch-archive');
+    archive.append(element('summary', `Applied & outdated markups · ${bits.join(' · ')}`));
+    for (const item of archiveItems) archive.append(renderBatchChapterRow(item, false));
+    container.append(archive);
   }
 }

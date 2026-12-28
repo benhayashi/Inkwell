@@ -26,7 +26,19 @@ import { buildWriteMessages } from '../lib/context.js';
 import { resolveAutoThink, taskFor } from '../lib/workflow.js';
 import { budget } from '../public/budget.js';
 import { diffStats, wordDiff } from '../public/diff.js';
-import { buildMemory, collectIncludedFindings, prepareRevisions, runSpecialistDesk, synthesizeRevisionPlan } from '../public/editorial.js';
+import {
+  buildMemory,
+  cleanupReview,
+  collectIncludedFindings,
+  dismissBatchChapter,
+  fingerprint,
+  markChapterRevisionApplied,
+  prepareRevisions,
+  reviewClutterStats,
+  runSpecialistDesk,
+  setFindingResolved,
+  synthesizeRevisionPlan,
+} from '../public/editorial.js';
 import { sections } from '../public/review.js';
 
 async function freePort() {
@@ -699,4 +711,245 @@ test('onlyMissing memory skips edited earlier chapters, stale revisions refresh 
   assert.equal(data.summary, 'Added Iven.');
   assert.equal(data.bible.characters[0].look, 'red rain boots and yellow scarf');
   assert.equal(data.bible.characters[1].name, 'Iven');
+});
+
+test('editorial cleanup lifecycle handles post-apply resolution, undo, pruning, stale replacement, and memory safety', async () => {
+  const ch1Text = 'Chapter one original.';
+  const ch2Text = 'Chapter two original.';
+  const ch3Text = 'Chapter three original.';
+  const memSnapshot = { 'ch-1': { source: fingerprint(ch1Text), done: 1, total: 1, facts: { summary: 'Ch1 memory' } } };
+  const book = {
+    bible: {},
+    outline: {
+      chapters: [
+        { id: 'ch-1', title: 'One', content: ch1Text },
+        { id: 'ch-2', title: 'Two', content: ch2Text },
+        { id: 'ch-3', title: 'Three', content: ch3Text },
+      ],
+    },
+    review: {
+      brief: 'Keep voice tight.',
+      revisionBrief: 'Tighten prose.',
+      memory: structuredClone(memSnapshot),
+      desk: {
+        'ch-1': {
+          source: fingerprint(ch1Text),
+          lenses: {
+            continuity: {
+              total: 1,
+              parts: [{
+                start: 0,
+                end: ch1Text.length,
+                findings: [
+                  { id: 'f-1', severity: 'high', category: 'Canon', issue: 'Issue 1', suggestion: 'Fix 1', included: true },
+                  { id: 'f-2', severity: 'low', category: 'Style', issue: 'Excluded', suggestion: 'Ignore', included: false },
+                  { id: 'f-3', severity: 'medium', category: 'Note', issue: 'Manual', suggestion: 'Done', included: false, resolved: true },
+                ],
+              }],
+            },
+            pacing: {
+              total: 1,
+              parts: [{
+                start: 0,
+                end: ch1Text.length,
+                findings: [
+                  { id: 'f-4', severity: 'medium', category: 'Pacing', issue: 'Slow', suggestion: 'Trim', included: true },
+                ],
+              }],
+            },
+          },
+        },
+        'ch-2': {
+          source: fingerprint(ch2Text),
+          lenses: {
+            voice: {
+              total: 1,
+              parts: [{
+                start: 0,
+                end: ch2Text.length,
+                findings: [
+                  { id: 'f-5', severity: 'high', category: 'Voice', issue: 'Flat', suggestion: 'Sharpen', included: true },
+                ],
+              }],
+            },
+          },
+        },
+      },
+      plan: {
+        strategy: 'Tighten scenes.',
+        directives: [
+          { chapterId: 'ch-1', priority: 'high', category: 'Canon', directive: 'Fix ch1 canon', approved: true },
+          { chapterId: 'ch-2', priority: 'high', category: 'Voice', directive: 'Sharpen ch2', approved: true },
+          { chapterId: 'all', priority: 'medium', category: 'Style', directive: 'Trim adverbs', approved: true },
+          { chapterId: 'deleted-ch', priority: 'low', category: 'Old', directive: 'Orphaned', approved: true },
+        ],
+      },
+      batch: {
+        key: 'batch-1',
+        notes: 'Tighten prose.',
+        model: 'local',
+        chapters: {
+          'ch-1': { original: ch1Text, total: 1, parts: [{ start: 0, end: ch1Text.length, text: 'Chapter one revised.' }] },
+          'ch-2': { original: ch2Text, total: 1, parts: [{ start: 0, end: ch2Text.length, text: 'Chapter two revised.' }] },
+          'ch-3': { original: 'Old outdated text.', total: 1, parts: [{ start: 0, end: 18, text: 'Outdated revision.' }] },
+        },
+      },
+      chapters: {
+        'ch-1': { source: fingerprint(ch1Text), brief: 'Keep voice tight.', parts: [], total: 1 },
+        'ch-2': { source: fingerprint('stale ch2'), brief: 'Keep voice tight.', parts: [], total: 1 },
+      },
+      savedNotes: {
+        'ch-1': 'Old note 1',
+        'ch-2': 'Old note 2',
+      },
+    },
+  };
+
+  // Apply Chapter 1: resolves included ch-1 findings, leaves excluded & manual untouched,
+  // completes ch-1 directive, keeps 'all' directive active until all chapters applied, clears classic/savedNotes.
+  book.outline.chapters[0].content = 'Chapter one revised.';
+  const c1 = markChapterRevisionApplied(book, 'ch-1', { undo: false, autoClean: true });
+  assert.equal(c1.resolvedFindings, 2);
+  assert.equal(c1.completedDirectives, 1);
+  assert.equal(c1.clearedReports, 1);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[0].resolved, true);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[0].resolvedByRevision, 'batch-1');
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[1].resolved, undefined);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[2].resolvedByRevision, undefined);
+  assert.equal(book.review.plan.directives[0].completed, true);
+  assert.equal(book.review.plan.directives[2].completed, undefined);
+  assert.equal(book.review.chapters['ch-1'], undefined);
+  assert.equal(book.review.savedNotes['ch-1'], undefined);
+
+  // Undo Chapter 1: reopens only findings/directives tied to batch-1.
+  book.outline.chapters[0].content = ch1Text;
+  const u1 = markChapterRevisionApplied(book, 'ch-1', { undo: true, autoClean: true });
+  assert.equal(u1.resolvedFindings, 2);
+  assert.equal(u1.completedDirectives, 1);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[0].resolved, undefined);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[0].included, true);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[2].resolved, true);
+  assert.equal(book.review.plan.directives[0].completed, undefined);
+
+  // Re-apply ch-1, ch-2, and ch-3 to verify 'all' directive completes when all non-empty chapters are applied.
+  book.review.batch.chapters['ch-3'] = { original: ch3Text, total: 1, parts: [{ start: 0, end: ch3Text.length, text: 'Chapter three revised.' }] };
+  book.outline.chapters[0].content = 'Chapter one revised.';
+  markChapterRevisionApplied(book, 'ch-1', { undo: false, autoClean: true });
+  book.outline.chapters[1].content = 'Chapter two revised.';
+  markChapterRevisionApplied(book, 'ch-2', { undo: false, autoClean: true });
+  assert.equal(book.review.chapters['ch-2'], undefined);
+  assert.equal(book.review.savedNotes, undefined);
+  assert.equal(book.review.plan.directives[2].completed, undefined);
+  book.outline.chapters[2].content = 'Chapter three revised.';
+  markChapterRevisionApplied(book, 'ch-3', { undo: false, autoClean: true });
+  assert.equal(book.review.plan.directives[2].completed, true);
+
+  // Undo ch-1 again so 'all' directive reopens while ch-2 remains applied and ch-3 becomes stale.
+  book.outline.chapters[0].content = ch1Text;
+  markChapterRevisionApplied(book, 'ch-1', { undo: true, autoClean: true });
+  assert.equal(book.review.plan.directives[2].completed, undefined);
+  book.outline.chapters[2].content = 'Chapter three edited by hand.';
+  // Seed a stale classic report and saved note on ch-3 to verify cleanupReview('finished') clears them.
+  book.review.chapters['ch-3'] = { source: fingerprint('stale ch3'), brief: 'Keep voice tight.', parts: [], total: 1 };
+  book.review.savedNotes = { 'ch-3': 'Old note 3' };
+
+  // Check clutter stats before cleanup.
+  const stats = reviewClutterStats(book);
+  assert.equal(stats.appliedRevisions, 1); // ch-2
+  assert.equal(stats.staleRevisions, 1); // ch-3
+  assert.equal(stats.pendingRevisions, 1); // ch-1
+  assert.equal(stats.completedDirectives, 2); // ch-2 + orphaned deleted-ch
+  assert.equal(stats.activeDirectives, 2); // ch-1 + all
+  assert.equal(stats.resolvedFindings, 2); // f-3 (manual) + f-5 (applied ch-2)
+  assert.equal(stats.openFindings, 3); // f-1, f-2, f-4
+  assert.equal(stats.staleClassicReports, 1); // ch-3
+  assert.equal(stats.savedNotes, 1); // ch-3
+
+  // cleanupReview('finished') removes applied/stale revisions, completed/orphaned directives,
+  // resolved findings, stale classic reports, and savedNotes — while keeping pending ch-1,
+  // active directives, open findings, pass.parts slots, and Story Memory.
+  const cleaned = cleanupReview(book, 'finished');
+  assert.equal(cleaned.removedRevisions, 2);
+  assert.equal(cleaned.removedDirectives, 2);
+  assert.equal(cleaned.removedFindings, 2);
+  assert.equal(cleaned.removedReports, 1);
+  assert.equal(cleaned.removedSavedNotes, 1);
+  assert.ok(book.review.batch.chapters['ch-1']);
+  assert.equal(book.review.batch.chapters['ch-2'], undefined);
+  assert.equal(book.review.batch.chapters['ch-3'], undefined);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts.length, 1); // part slot preserved!
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings.length, 2); // f-1 & f-2 kept
+  assert.equal(book.review.desk['ch-2'], undefined); // cleared chapter removed
+  assert.equal(book.review.plan.directives.length, 2); // ch-1 & all kept
+  assert.equal(book.review.savedNotes, undefined);
+  assert.deepEqual(book.review.memory, memSnapshot);
+
+  // setFindingResolved toggles resolved cleanly.
+  assert.equal(setFindingResolved(book, 'ch-1', 'f-1', true), true);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[0].resolved, true);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[0].included, false);
+  assert.equal(setFindingResolved(book, 'ch-1', 'f-1', false), true);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[0].resolved, undefined);
+  assert.equal(book.review.desk['ch-1'].lenses.continuity.parts[0].findings[0].included, true);
+  assert.equal(setFindingResolved(book, 'ch-1', 'missing-id', true), false);
+
+  // dismissBatchChapter removes single entry and prunes resolved findings / drops empty batch.
+  setFindingResolved(book, 'ch-1', 'f-1', true);
+  const dismissed = dismissBatchChapter(book, 'ch-1', { purgeResolved: true });
+  assert.equal(dismissed.removedRevisions, 1);
+  assert.equal(dismissed.removedFindings, 1);
+  assert.equal(book.review.batch, undefined);
+
+  // prepareRevisions skips completed directives and silently replaces a stale batch without confirm.
+  const origConfirm = globalThis.confirm;
+  globalThis.confirm = () => { throw new Error('Should not prompt for stale-only batch'); };
+  try {
+    book.review.batch = {
+      key: 'old-stale',
+      notes: 'Old',
+      model: 'local',
+      chapters: { 'ch-1': { original: 'no longer matching', total: 1, parts: [{ start: 0, end: 18, text: 'x' }] } },
+    };
+    book.review.plan.directives.push({ chapterId: 'ch-1', priority: 'low', category: 'Done', directive: 'SKIP_ME', approved: true, completed: true });
+    let capturedNotes = '';
+    await prepareRevisions({
+      book,
+      b: { model: 'local', output: 2048, context: 8192 },
+      size: 500,
+      scope: 'ch-1',
+      split: sections,
+      basis: 'b1',
+      save: async () => {},
+      progress() {},
+      request: async (_action, body) => {
+        capturedNotes = body.notes;
+        return { text: 'Updated.' };
+      },
+    });
+    assert.doesNotMatch(capturedNotes, /SKIP_ME/);
+    assert.match(capturedNotes, /Fix ch1 canon/);
+  } finally {
+    globalThis.confirm = origConfirm;
+  }
+
+  // cleanupReview('chapter') clears only target chapter while keeping memory and other chapters.
+  book.review.desk['ch-2'] = {
+    source: fingerprint(book.outline.chapters[1].content),
+    lenses: { voice: { total: 1, parts: [{ start: 0, end: 5, findings: [{ id: 'f-keep', severity: 'low', issue: 'Keep', suggestion: 'Keep' }] }] } },
+  };
+  const chCleared = cleanupReview(book, 'chapter', 'ch-1');
+  assert.equal(chCleared.removedRevisions, 1);
+  assert.ok(book.review.desk['ch-2']);
+  assert.equal(book.review.desk['ch-1'], undefined);
+  assert.deepEqual(book.review.memory, memSnapshot);
+
+  // cleanupReview('all') resets desk/plan/batch/chapters/savedNotes while keeping brief & memory.
+  const allCleared = cleanupReview(book, 'all');
+  assert.ok(allCleared.total > 0);
+  assert.equal(book.review.batch, undefined);
+  assert.equal(book.review.plan, undefined);
+  assert.equal(book.review.desk, undefined);
+  assert.equal(book.review.chapters, undefined);
+  assert.equal(book.review.brief, 'Keep voice tight.');
+  assert.deepEqual(book.review.memory, memSnapshot);
 });

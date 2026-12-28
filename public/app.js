@@ -2116,6 +2116,9 @@ function undoLastAi() {
   $('undoAiBtn').hidden = true;
   updateWordcount();
   saveChapterDebounced();
+  if (u.findingRef && u.findingRef.bookId === state.book?.meta.id && u.findingRef.chapterId === state.chapterId) {
+    review.setFindingResolved(u.findingRef.chapterId, u.findingRef.findingId, false).catch(() => {});
+  }
   toast('Restored prose before the last AI change.', 'ok');
 }
 
@@ -2322,7 +2325,7 @@ async function runAI(action) {
   const instruction = $('ai-instruction').value.trim();
 
   let selection = '', priorText = editor.value, followingText = '';
-  let notes = '', previousAttempt = null, selStart = null, selEnd = null, caret = null;
+  let notes = '', previousAttempt = null, selStart = null, selEnd = null, caret = null, findingRef = null;
 
   if (action === 'revise') {
     const rv = state.revision;
@@ -2332,7 +2335,7 @@ async function runAI(action) {
       return toast('Select the updated passage and reopen the notes.', 'err');
     }
     selection = rv.original; selStart = rv.selStart; selEnd = rv.selEnd;
-    notes = rv.notes; previousAttempt = rv.previousAttempt;
+    notes = rv.notes; previousAttempt = rv.previousAttempt; findingRef = rv.findingRef || null;
     priorText = editor.value.slice(0, rv.selStart);
     followingText = editor.value.slice(rv.selEnd);
   } else if (action === 'rewrite' || action === 'expand') {
@@ -2394,7 +2397,7 @@ async function runAI(action) {
     renderSuggestion(action, finalText, selection);
     $('sug-body').scrollTop = 0; // streaming scrolled to the bottom; show the start
     $('sug-label').textContent = labelFor(action);
-    state.lastSuggestion = { source, bookId, chapterId, action, text: finalText, selection, selStart, selEnd, caret };
+    state.lastSuggestion = { source, bookId, chapterId, action, text: finalText, selection, selStart, selEnd, caret, findingRef };
     $('sug-again').hidden = action !== 'revise';
   } catch (e) {
     if (e.name === 'AbortError') return;
@@ -2422,7 +2425,7 @@ function acceptSuggestion() {
     closeSuggestion();
     return toast('The original passage changed. Make a new suggestion before accepting.', 'err');
   }
-  state.lastAiUndo = { bookId: s.bookId, chapterId: s.chapterId, previousContent: v };
+  state.lastAiUndo = { bookId: s.bookId, chapterId: s.chapterId, previousContent: v, findingRef: s.findingRef || null };
   if (s.action === 'continue' || s.action === 'describe') {
     const at = s.action === 'describe' && s.caret != null ? s.caret : v.length;
     const before = v.slice(0, at);
@@ -2438,7 +2441,12 @@ function acceptSuggestion() {
   $('undoAiBtn').hidden = false;
   updateWordcount(); saveChapterDebounced(); closeSuggestion();
   state.revision = null;
-  toast('Added to your draft.', 'ok');
+  if (s.findingRef && s.findingRef.bookId === state.book.meta.id && s.findingRef.chapterId === state.chapterId) {
+    review.setFindingResolved(s.findingRef.chapterId, s.findingRef.findingId, true).catch(() => {});
+    toast('Added to your draft and resolved the editorial note.', 'ok');
+  } else {
+    toast('Added to your draft.', 'ok');
+  }
 }
 
 // ---------- splice cleanup ----------
@@ -3080,6 +3088,9 @@ function wire() {
       const linesBefore = full.slice(0, selStart).split('\n').length;
       editor.scrollTop = Math.max(0, (linesBefore - 4) * 26);
       openComposer('new');
+      if (state.revision && part.findingId) {
+        state.revision.findingRef = { bookId: state.book.meta.id, chapterId: id, findingId: part.findingId };
+      }
       $('nc-notes').value = part.notes || '';
       if (part.autoRun && $('nc-notes').value.trim()) runRevise();
     },

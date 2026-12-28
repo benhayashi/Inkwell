@@ -1,17 +1,22 @@
 import {
   buildMemory,
+  cleanupReview,
   collectIncludedFindings,
+  dismissBatchChapter,
   fingerprint,
   ledgerContext,
   clip,
+  markChapterRevisionApplied,
   prepareRevisions,
   renderBatch,
   renderDeskFindings,
   renderLedger,
   renderRevisionPlan,
+  reviewClutterStats,
   revisedText,
   revisionSize,
   runSpecialistDesk,
+  setFindingResolved,
   synthesizeRevisionPlan,
 } from './editorial.js';
 import { budget, estimatedTokens } from './budget.js';
@@ -86,6 +91,8 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
   const notes = $('revisionBrief');
   const batch = $('revisionList');
   const memory = $('memoryList');
+  const cleanupBar = $('reviewCleanupBar');
+  const autoCleanBox = $('reviewAutoClean');
   const revise = $('revisionRun');
   const summarize = $('memoryRun');
   const synthesize = $('planRevisionsRun');
@@ -110,10 +117,11 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
     const book = state.book;
     if (!book) return;
     const data = book.review || {};
+    const stats = reviewClutterStats(book);
     const hasMemory = Object.keys(data.memory || {}).length > 0;
-    const hasDesk = Object.keys(data.desk || {}).length > 0 || Object.keys(data.chapters || {}).length > 0;
-    const hasPlan = (data.plan?.directives || []).length > 0;
-    const hasBatch = Object.keys(data.batch?.chapters || {}).length > 0;
+    const hasDesk = stats.openFindings > 0 || stats.classicReports > 0;
+    const hasPlan = stats.activeDirectives > 0;
+    const hasBatch = (stats.pendingRevisions + stats.appliedRevisions) > 0;
     const done = [hasMemory, hasDesk, hasPlan, hasBatch];
     const firstOpen = done.findIndex(x => !x);
     done.forEach((isDone, idx) => {
@@ -122,6 +130,124 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
       el.classList.toggle('done', isDone);
       el.classList.toggle('active', !isDone && idx === firstOpen);
     });
+  }
+
+  function formatCleanupToast(res) {
+    if (!res?.total) return 'Nothing to clean up.';
+    const bits = [];
+    if (res.removedRevisions) bits.push(`${res.removedRevisions} revision${res.removedRevisions === 1 ? '' : 's'}`);
+    if (res.removedDirectives) bits.push(`${res.removedDirectives} directive${res.removedDirectives === 1 ? '' : 's'}`);
+    if (res.removedFindings) bits.push(`${res.removedFindings} finding${res.removedFindings === 1 ? '' : 's'}`);
+    if (res.removedReports) bits.push(`${res.removedReports} report${res.removedReports === 1 ? '' : 's'}`);
+    if (res.removedSavedNotes) bits.push(`${res.removedSavedNotes} saved note${res.removedSavedNotes === 1 ? '' : 's'}`);
+    return `Cleaned up ${bits.join(', ')}.`;
+  }
+
+  async function runCleanup(mode, targetScope = '') {
+    const book = state.book;
+    if (!book || operation) return;
+    const res = cleanupReview(book, mode, targetScope);
+    await save(book);
+    const msg = formatCleanupToast(res);
+    status.textContent = msg;
+    results();
+    statusLine();
+    toast(msg, 'ok');
+  }
+
+  function chapterHasReviewData(book, chId) {
+    const data = book.review || {};
+    return !!(
+      data.batch?.chapters?.[chId] ||
+      data.desk?.[chId] ||
+      data.chapters?.[chId] ||
+      data.savedNotes?.[chId] ||
+      (data.plan?.directives || []).some(d => d.chapterId === chId)
+    );
+  }
+
+  function chapterHasOpenOrPending(book, chId) {
+    const data = book.review || {};
+    const ch = book.outline.chapters.find(c => c.id === chId);
+    const entry = data.batch?.chapters?.[chId];
+    if (entry && ch && entry.applied === undefined && entry.original === ch.content) return true;
+    for (const pass of Object.values(data.desk?.[chId]?.lenses || {})) {
+      for (const part of pass.parts || []) {
+        if ((part.findings || []).some(f => !f.resolved)) return true;
+      }
+    }
+    return (data.plan?.directives || []).some(d => d.chapterId === chId && !d.completed);
+  }
+
+  function renderCleanupBar() {
+    if (!cleanupBar) return;
+    const book = state.book;
+    const stats = reviewClutterStats(book);
+    if (!stats.totalAll) {
+      cleanupBar.hidden = true;
+      cleanupBar.replaceChildren();
+      return;
+    }
+    cleanupBar.hidden = false;
+    cleanupBar.replaceChildren();
+
+    const summary = document.createElement('div');
+    summary.className = 'cleanup-summary';
+    const parts = [];
+    if (stats.appliedRevisions) parts.push(`${stats.appliedRevisions} applied`);
+    if (stats.staleRevisions) parts.push(`${stats.staleRevisions} outdated markup${stats.staleRevisions === 1 ? '' : 's'}`);
+    if (stats.completedDirectives) parts.push(`${stats.completedDirectives} completed directive${stats.completedDirectives === 1 ? '' : 's'}`);
+    if (stats.resolvedFindings) parts.push(`${stats.resolvedFindings} resolved note${stats.resolvedFindings === 1 ? '' : 's'}`);
+    if (stats.staleClassicReports) parts.push(`${stats.staleClassicReports} stale report${stats.staleClassicReports === 1 ? '' : 's'}`);
+    if (stats.savedNotes) parts.push(`${stats.savedNotes} saved note${stats.savedNotes === 1 ? '' : 's'}`);
+    if (parts.length) {
+      const strong = document.createElement('strong');
+      strong.textContent = 'Ready to clean: ';
+      summary.append(strong, document.createTextNode(parts.join(' · ')));
+    } else {
+      const activeParts = [];
+      if (stats.pendingRevisions) activeParts.push(`${stats.pendingRevisions} pending markup${stats.pendingRevisions === 1 ? '' : 's'}`);
+      if (stats.activeDirectives) activeParts.push(`${stats.activeDirectives} active directive${stats.activeDirectives === 1 ? '' : 's'}`);
+      if (stats.openFindings) activeParts.push(`${stats.openFindings} open finding${stats.openFindings === 1 ? '' : 's'}`);
+      if (stats.classicReports) activeParts.push(`${stats.classicReports} report${stats.classicReports === 1 ? '' : 's'}`);
+      summary.textContent = 'Active desk: ' + activeParts.join(' · ') + ' (Story Memory is always kept)';
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'cleanup-actions';
+    if (stats.totalCleanable > 0) {
+      const cleanBtn = document.createElement('button');
+      cleanBtn.type = 'button';
+      cleanBtn.className = 'btn gold-ghost sm';
+      cleanBtn.disabled = !!operation;
+      cleanBtn.textContent = `Clear finished & stale (${stats.totalCleanable})`;
+      cleanBtn.onclick = () => runCleanup('finished');
+      actions.append(cleanBtn);
+    }
+    if (scope.value && chapterHasReviewData(book, scope.value)) {
+      const chBtn = document.createElement('button');
+      chBtn.type = 'button';
+      chBtn.className = 'btn ghost sm';
+      chBtn.disabled = !!operation;
+      chBtn.textContent = 'Clear selected chapter';
+      chBtn.onclick = () => {
+        if (chapterHasOpenOrPending(book, scope.value) && !confirm('Clear all notes, directives, and revision markups for the selected chapter? Applied prose and Story Memory will be kept.')) return;
+        runCleanup('chapter', scope.value);
+      };
+      actions.append(chBtn);
+    }
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'btn ghost sm';
+    allBtn.disabled = !!operation;
+    allBtn.textContent = 'Clear desk…';
+    allBtn.onclick = () => {
+      if (!confirm('Clear all specialist findings, revision plans, proposed markups, and classic reports? Applied prose and Story Memory will be kept.')) return;
+      runCleanup('all');
+    };
+    actions.append(allBtn);
+
+    cleanupBar.append(summary, actions);
   }
 
   function statusLine() {
@@ -149,7 +275,7 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
     const r = refine();
     const size = revisionSize(r, sectionLimit(b));
     const calls = selected.reduce((sum, ch) => sum + sections(ch.content, size).length, 0);
-    const hasApprovedPlan = (state.book.review?.plan?.directives || []).some(d => d.approved !== false && d.directive.trim());
+    const hasApprovedPlan = (state.book.review?.plan?.directives || []).some(d => d.approved !== false && !d.completed && (d.directive || '').trim());
     const refineThink = r.thinking === 'auto' ? 'auto (low)' : r.thinking;
     $('revisionEstimate').textContent = (r.model || 'Choose a rewrite model') + ' · ' + calls +
       ' sequential calls after memory · up to ' + size + ' input tokens each · ' +
@@ -166,6 +292,7 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
     list.replaceChildren();
     brief.value = data.brief || '';
     notes.value = data.revisionBrief || '';
+    if (autoCleanBox) autoCleanBox.checked = data.autoClean !== false;
     $('rewritePanel').open = !!notes.value || !!(data.plan?.directives?.length) || !!(data.batch?.chapters && Object.keys(data.batch.chapters).length);
     count.value = data.size || state.settings.chunkTokens || 3000;
     scope.replaceChildren(new Option('Entire manuscript', ''));
@@ -207,17 +334,28 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
     if (!approved && !confirm((undo ? 'Restore the original text of ' : 'Replace the draft of ') + ch.title + '?')) return;
     operation = new AbortController();
     form.disabled = batch.inert = list.inert = desk.inert = planList.inert = true;
+    if (cleanupBar) cleanupBar.inert = true;
     try {
       await save(book);
       await api('/books/' + book.meta.id + '/chapters/' + ch.id, { method: 'PUT', body: { content, expected } });
       ch.content = content;
-      if (undo) delete entry.applied;
-      else entry.applied = content;
+      const cleaned = markChapterRevisionApplied(book, ch.id, {
+        undo,
+        autoClean: book.review.autoClean !== false,
+      });
       await save(book);
-      status.textContent = 'Chapter saved. Memory will refresh on your next pass.';
+      if (undo) {
+        status.textContent = 'Original chapter restored.' +
+          ((cleaned.resolvedFindings || cleaned.completedDirectives) ? ' Addressed notes & directives reopened.' : '');
+      } else if (cleaned.resolvedFindings || cleaned.completedDirectives || cleaned.clearedReports) {
+        status.textContent = 'Chapter saved & addressed notes cleared. Undo stays available under Applied markups until cleared.';
+      } else {
+        status.textContent = 'Chapter saved. Memory will refresh on your next pass.';
+      }
     } finally {
       operation = null;
       form.disabled = batch.inert = list.inert = desk.inert = planList.inert = false;
+      if (cleanupBar) cleanupBar.inert = false;
       if (state.book === book) { results(); statusLine(); }
     }
   }
@@ -225,6 +363,7 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
   function results() {
     const book = state.book;
     const data = book.review;
+    renderCleanupBar();
     renderLedger(book, memory, () => {
       status.textContent = 'Memory edited. Save review to keep it. Run Stage 1 to refresh dependent chapters.';
     });
@@ -256,20 +395,24 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
         statusLine();
       },
       onResolve: async (chId, findingId, resolved) => {
-        const entry = data.desk?.[chId];
-        for (const pass of Object.values(entry?.lenses || {})) {
-          for (const part of pass.parts || []) {
-            const found = (part.findings || []).find(f => f.id === findingId);
-            if (found) {
-              found.resolved = resolved;
-              if (resolved) found.included = false;
-            }
-          }
-        }
+        setFindingResolved(book, chId, findingId, resolved);
         await save(book);
         results();
         statusLine();
         toast(resolved ? 'Finding marked resolved.' : 'Finding reopened.', 'ok');
+      },
+      onPurgeResolved: () => runCleanup('resolved'),
+      onDismissChapter: async (chId) => {
+        if (operation) return;
+        const hasOpen = Object.values(data.desk?.[chId]?.lenses || {}).some(pass =>
+          (pass.parts || []).some(part => (part.findings || []).some(f => !f.resolved)));
+        if (hasOpen && !confirm('Remove all specialist findings for this chapter?')) return;
+        delete data.desk[chId];
+        if (!Object.keys(data.desk).length) delete data.desk;
+        await save(book);
+        results();
+        statusLine();
+        toast('Cleared chapter findings.', 'ok');
       },
       onBulkSelect: (mode) => {
         for (const ch of book.outline.chapters) {
@@ -306,9 +449,49 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
       onChange: () => { statusLine(); },
       onOpenChapter: (chId) => edit(chId, null),
       onRunStage4: () => run('revise'),
+      onClearCompleted: async () => {
+        if (operation || !data.plan?.directives) return;
+        data.plan.directives = data.plan.directives.filter(d => !d.completed);
+        if (!data.plan.directives.length) delete data.plan;
+        await save(book);
+        results();
+        statusLine();
+        toast('Cleared completed directives.', 'ok');
+      },
+      onClearPlan: async () => {
+        if (operation || !data.plan) return;
+        const hasActive = (data.plan.directives || []).some(d => !d.completed);
+        if (hasActive && !confirm('Clear the entire Stage 3 revision plan?')) return;
+        delete data.plan;
+        await save(book);
+        results();
+        statusLine();
+        toast('Cleared revision plan.', 'ok');
+      },
+      onReopenDirective: async (item) => {
+        if (operation) return;
+        delete item.completed;
+        delete item.completedByRevision;
+        delete item.completedChapter;
+        item.approved = true;
+        await save(book);
+        results();
+        statusLine();
+      },
     });
     renderBatch(book, batch, applyChapter, applyAll, {
+      busy: !!operation,
       onOpenChapter: (chId) => edit(chId, null),
+      onDismissChapter: async (chId, { applied, stale }) => {
+        if (operation) return;
+        if (!applied && !stale && !confirm('Discard this unapplied chapter revision preview?')) return;
+        const res = dismissBatchChapter(book, chId, { purgeResolved: true });
+        await save(book);
+        results();
+        statusLine();
+        toast(formatCleanupToast(res), 'ok');
+      },
+      onDismissFinished: () => runCleanup('finished'),
     });
 
     const current = basis(book);
@@ -352,6 +535,8 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
         };
         row.append(section);
       }
+      const rowActions = document.createElement('div');
+      rowActions.className = 'backup-buttons';
       if (!stale && entry.parts.length === entry.total) {
         const use = document.createElement('button');
         use.className = 'btn ghost sm';
@@ -368,8 +553,27 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
           ch.summary = text;
           toast('Summary saved to the outline.', 'ok');
         };
-        row.append(use);
+        rowActions.append(use);
       }
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'btn ghost sm';
+      dismissBtn.textContent = '✕ Dismiss report';
+      dismissBtn.disabled = !!operation;
+      dismissBtn.onclick = async () => {
+        if (operation) return;
+        delete data.chapters[ch.id];
+        if (data.savedNotes?.[ch.id]) {
+          delete data.savedNotes[ch.id];
+          if (!Object.keys(data.savedNotes).length) delete data.savedNotes;
+        }
+        await save(book);
+        results();
+        statusLine();
+        toast('Dismissed report.', 'ok');
+      };
+      rowActions.append(dismissBtn);
+      row.append(rowActions);
       list.append(row);
     }
     updateStepper();
@@ -395,6 +599,12 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
   brief.oninput = notes.oninput = update;
   brief.onchange = results;
   count.oninput = update;
+  if (autoCleanBox) {
+    autoCleanBox.onchange = () => {
+      state.book.review.autoClean = autoCleanBox.checked;
+      save(state.book).catch(() => {});
+    };
+  }
   scope.onchange = () => { state.book.review.scope = scope.value; statusLine(); results(); };
   $('reviewLenses')?.addEventListener('change', statusLine);
   $('saveReview').onclick = async () => { await save(); toast('Review saved.', 'ok'); };
@@ -421,6 +631,7 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
     form.disabled = true;
     stop.hidden = false;
     memory.inert = list.inert = batch.inert = desk.inert = planList.inert = true;
+    if (cleanupBar) cleanupBar.inert = true;
     $('saveReview').disabled = true;
     $('settingsBtn').disabled = $('modelSelect').disabled = true;
     const previous = [];
@@ -560,11 +771,23 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
       form.disabled = false;
       stop.hidden = true;
       memory.inert = list.inert = batch.inert = desk.inert = planList.inert = false;
+      if (cleanupBar) cleanupBar.inert = false;
       $('saveReview').disabled = false;
       $('settingsBtn').disabled = $('modelSelect').disabled = false;
       onTask?.(null, { doneMessage, isError: !controller.signal.aborted && /·/.test(doneMessage) && !doneMessage.startsWith('Stopped') && !doneMessage.startsWith('Revision') && !doneMessage.startsWith('Editorial') && !doneMessage.startsWith('Review') && !doneMessage.startsWith('Story memory') });
       if (book === state.book) { results(); statusLine(); }
     }
   }
-  return { render, refresh: statusLine, save, openForChapter, stop: () => operation?.abort(), busy: () => !!operation };
+  async function markFindingResolved(chId, findingId, resolved) {
+    const book = state.book;
+    if (!book || !setFindingResolved(book, chId, findingId, resolved)) return false;
+    if (!operation) await save(book);
+    if (book === state.book && state.view === 'review') {
+      results();
+      statusLine();
+    }
+    return true;
+  }
+
+  return { render, refresh: statusLine, save, openForChapter, setFindingResolved: markFindingResolved, stop: () => operation?.abort(), busy: () => !!operation };
 }
