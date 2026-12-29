@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="pageview.css" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖋️</text></svg>" />
-  <link rel="stylesheet" href="workshop.css">
+  <link rel="stylesheet" href="workshop.css?v=network2">
 </head>
 <body>
 <a href="#canvas" class="skip-link visually-hidden">Skip to workspace</a>
@@ -784,16 +784,17 @@
         <p class="sethint">How the model behaves when it writes. Higher temperature is more inventive and less predictable.</p>
         <div class="report" id="modelServers">
           <h3>Model servers</h3>
+          <p class="sethint">Test previews the available models. Connect saves the server and adds its models to the picker.</p>
           <label class="setcheck"><input type="checkbox" id="set-default-enabled"> Default Ollama on the Inkwell host</label>
           <label class="setcheck"><input type="checkbox" id="set-network-enabled"> Network model server</label>
           <label>Protocol<select id="set-network-type"><option value="ollama">Ollama</option><option value="openai">OpenAI-compatible</option></select></label>
           <label>Server URL<input id="set-network-url" type="url" placeholder="http://192.168.1.20:11434"></label>
           <label>API key (leave blank for Ollama)<input id="set-network-key" type="password" autocomplete="off"></label>
           <button type="button" class="btn primary sm" id="testNetwork">Test connection &amp; list models</button>
-          <p class="sethint" role="status" id="networkResult"></p>
+          <button type="button" class="btn ghost sm" id="set-refresh">Connect &amp; refresh models</button>
+          <div id="networkResult" role="status"></div>
           <ul id="networkModels" hidden></ul>
           <p class="sethint">Use the base URL for Ollama, or the API base path such as https://server.example/v1 for OpenAI-compatible servers. Choose a model by server in the top bar or task controls. OpenAI-compatible servers manage their own context and thinking capabilities.</p>
-          <button type="button" class="btn ghost sm" id="set-refresh">Connect &amp; refresh models</button>
           <div id="serverStatus" role="status" class="sethint"></div>
         </div>
         <label class="setrow">Default model
@@ -890,6 +891,7 @@
 
       <section class="setsec">
         <h3>Cloud provider</h3>
+        <button type="button" class="btn ghost sm" id="goNetwork">Set up a network Ollama or OpenAI-compatible server</button>
         <label class="setcheck"><input type="checkbox" id="set-cloud-enabled"> Also offer a cloud API in the model list</label>
 
         <div class="runcard secondary" id="cloudBox" hidden>
@@ -1032,6 +1034,6 @@
 </dialog>
 
 <script src="vendor/jszip.min.js"></script>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=network2"></script>
 </body>
 </html>

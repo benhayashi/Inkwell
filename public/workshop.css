@@ -533,5 +533,9 @@ html[data-editor-width="full"] .editor-foot {
 @media (min-width: 1100px) { #modelSelect { max-width: 230px; } }
 @media (max-width: 1050px) { #serverName { display:none; } }
 
-#networkResult { overflow-wrap: anywhere; margin: 8px 0; }
+#networkResult { overflow-wrap: anywhere; margin: 10px 0; line-height: 1.5; }
+#networkResult[data-status="error"] { color: var(--bad); }
+#networkResult[data-status="connected"] { color: var(--green); }
+#modelServers button { margin: 4px 6px 4px 0; }
+#goNetwork { margin-bottom: 10px; max-width: 100%; white-space: normal; }
 #networkModels { max-height: 12rem; overflow-y: auto; overflow-wrap: anywhere; margin: 8px 0; padding: 8px 12px 8px 28px; color:var(--ink); border:1px solid var(--line); border-radius:6px; font-size:13px; line-height:1.7; }

@@ -226,6 +226,7 @@ function showServerStatus() {
   $('health').title = $('modelSelect').title = label + (active ? ' · ' + active.name : '');
   $('serverName').textContent = label.split(' · ').at(-1);
   $('serverStatus').textContent = state.serverReport || 'Checking model servers…';
+  if ($('settingsModal').open && !networkTest) renderSavedNetwork();
 }
 
 let discovery = 0;
@@ -237,6 +238,7 @@ async function refreshProvider() {
     const { models, errors, servers } = await api('/models', { cache: 'no-store' });
     if (request !== discovery) return;
     state.models = models;
+    state.networkServer = servers.find(server => server.key === 'network');
     const preferred = state.providerReady ? state.model : state.settings?.defaultModel || state.model;
     const saved = $('set-model').value || state.settings?.defaultModel;
     fillModels($('modelSelect'), models, preferred);
@@ -255,6 +257,7 @@ async function refreshProvider() {
     state.providerReady = true;
   } catch (e) {
     if (request !== discovery) return;
+    state.networkServer = null;
     state.serverReport = 'Could not list models: ' + e.message;
     $('serverStatus').textContent = state.serverReport;
     toast(state.serverReport, 'err');
@@ -323,6 +326,7 @@ function openSettings() {
   $('set-network-type').value = s.network?.type || 'ollama';
   $('set-network-url').value = s.network?.baseUrl || '';
   $('set-network-key').value = s.network?.apiKey || '';
+  renderSavedNetwork();
   $('set-chunk').value = s.chunkTokens || 3000;
   $('set-bible').checked = s.context.includeBible;
   $('set-summary').checked = s.context.includeSummary;
@@ -642,12 +646,40 @@ async function renderCloudSettings() {
 }
 
 let networkTest;
+function networkReport(message, names = [], status = '') {
+  const result = $('networkResult');
+  result.textContent = message;
+  result.dataset.status = status;
+  const list = $('networkModels');
+  list.replaceChildren();
+  for (const name of names) {
+    const item = document.createElement('li');
+    item.textContent = name;
+    list.append(item);
+  }
+  list.hidden = !names.length;
+}
+
 function resetNetworkTest() {
   networkTest?.abort();
+  networkTest = null;
   $('testNetwork').disabled = false;
-  $('networkResult').textContent = '';
-  $('networkModels').hidden = true;
-  $('networkModels').replaceChildren();
+  networkReport('');
+}
+
+function renderSavedNetwork() {
+  const draft = serverSettings().network;
+  const saved = state.settings?.network;
+  if (!draft.enabled) return networkReport('Network discovery is off. Enable the network server to connect.');
+  if (draft.baseUrl !== saved?.baseUrl || draft.type !== saved?.type || draft.apiKey !== saved?.apiKey || !saved?.enabled) {
+    return networkReport('Test these settings or connect to save them.');
+  }
+  if (!state.networkServer) return networkReport(state.serverReport || 'Checking the saved server…');
+  const url = saved.baseUrl + (saved.type === 'openai' ? '/models' : '/api/tags');
+  if (state.networkServer.error) return networkReport(state.networkServer.error, [], 'error');
+  const names = state.models.filter(model => model.endpoint === 'network').map(model => model.name.slice(9));
+  const summary = names.length ? names.length + (names.length === 1 ? ' model available' : ' models available') : 'Server returned an empty list';
+  networkReport(summary + ' · ' + url, names, 'connected');
 }
 
 async function testNetwork() {
@@ -660,17 +692,12 @@ async function testNetwork() {
       method: 'POST', body: serverSettings().network, signal: controller.signal,
     });
     if (controller.signal.aborted) return;
-    $('networkResult').textContent = 'Connected to ' + url + ' · ' + models.length +
+    networkReport('Preview · ' + url + ' · ' + models.length +
       (models.length === 1 ? ' model' : ' models') + '. ' +
-      (models.length ? 'Click Connect & refresh models to use this server.' : 'The server returned an empty list.');
-    for (const name of models) {
-      const item = document.createElement('li');
-      item.textContent = name;
-      $('networkModels').append(item);
-    }
-    $('networkModels').hidden = !models.length;
+      (models.length ? 'Choose Connect & refresh models to save this connection.' : 'The server returned an empty list.'),
+      models, 'connected');
   } catch (error) {
-    if (!controller.signal.aborted) $('networkResult').textContent = error.message;
+    if (!controller.signal.aborted) networkReport(error.message, [], 'error');
   } finally {
     if (!controller.signal.aborted) $('testNetwork').disabled = false;
   }
@@ -4241,24 +4268,39 @@ function wire() {
   };
   $('setReset').onclick = resetSettings;
   $('refreshModels').onclick = () => refreshProvider();
+  $('goNetwork').onclick = () => {
+    $('modelServers').scrollIntoView({ block: 'start' });
+    $('set-network-url').focus({ preventScroll: true });
+  };
   $('testNetwork').onclick = testNetwork;
+  $('set-network-enabled').onchange = () => {
+    resetNetworkTest();
+    renderSavedNetwork();
+  };
   for (const id of ['set-network-url', 'set-network-key', 'set-network-type']) {
     $(id).oninput = () => {
       resetNetworkTest();
       if ($('set-network-url').value.trim()) $('set-network-enabled').checked = true;
+      renderSavedNetwork();
     };
   }
   $('set-refresh').onclick = async () => {
+    resetNetworkTest();
     $('set-refresh').disabled = true;
+    $('testNetwork').disabled = true;
+    networkReport('Connecting to the selected servers…');
     try {
       const saved = await api('/settings', { method: 'PUT', body: { ...state.settings, ...serverSettings() } });
       state.settings = saved;
       $('set-network-key').value = saved.network.apiKey;
       $('set-network-url').value = saved.network.baseUrl;
-      resetNetworkTest();
       await refreshProvider();
-    } catch (e) { $('serverStatus').textContent = e.message; }
-    finally { $('set-refresh').disabled = false; }
+      renderSavedNetwork();
+    } catch (e) { networkReport(e.message, [], 'error'); }
+    finally {
+      $('set-refresh').disabled = false;
+      $('testNetwork').disabled = false;
+    }
   };
   $('set-cloud-enabled').addEventListener('change', (e) => { $('cloudBox').hidden = !e.target.checked; });
   $('set-cloud-service').addEventListener('change', (e) => {
