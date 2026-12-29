@@ -91,7 +91,7 @@ function showPlanError(elId, err, onRetry) {
     ${f.kind === 'model-missing' ? '<button class="btn ghost sm" data-refresh>Refresh model list</button>' : ''}</div>`;
   box.hidden = false;
   box.querySelector('[data-retry]')?.addEventListener('click', () => { box.hidden = true; onRetry?.(); });
-  box.querySelector('[data-refresh]')?.addEventListener('click', async () => { await refreshProvider(); toast('Model list refreshed — pick one in the top bar.'); });
+  box.querySelector('[data-refresh]')?.addEventListener('click', async () => { await refreshProvider(); });
 }
 const clearPlanError = (elId) => { const b = $(elId); if (b) b.hidden = true; };
 
@@ -199,52 +199,68 @@ async function boot() {
 // A cloud model is anything the server prefixed. Kept as a helper so the
 // distinction is visible everywhere it matters.
 const isCloud = (name) => typeof name === 'string' && name.startsWith('cloud:');
-const modelLabel = (m) => (isCloud(m.name) ? m.name.slice(6) : m.name);
+function fillModels(select, models, preferred) {
+  const groups = new Map();
+  select.replaceChildren();
+  for (const model of models) {
+    const cloud = isCloud(model.name);
+    const label = cloud ? 'Cloud · billed per word' : model.server;
+    if (!groups.has(label)) {
+      const group = document.createElement('optgroup');
+      group.label = label;
+      groups.set(label, group);
+      select.append(group);
+    }
+    const name = cloud ? model.name.slice(6) : model.name.replace(/^[^:]+::/, '');
+    groups.get(label).append(new Option(name, model.name));
+  }
+  if (!models.length) select.add(new Option('No models online', ''));
+  if (models.some(m => m.name === preferred)) select.value = preferred;
+  else select.value = (models.find(m => !isCloud(m.name)) || models[0])?.name || '';
+}
 
+function showServerStatus() {
+  const active = state.models.find(m => m.name === state.model);
+  const label = active?.server || (active ? 'Cloud' : 'No models online');
+  $('health').className = 'health ' + (active ? isCloud(active.name) ? 'cloud' : 'ok' : 'bad');
+  $('health').title = $('modelSelect').title = label + (active ? ' · ' + active.name : '');
+  $('serverName').textContent = label.split(' · ').at(-1);
+  $('serverStatus').textContent = state.serverReport || 'Checking model servers…';
+}
+
+let discovery = 0;
 async function refreshProvider() {
+  const request = ++discovery;
+  $('refreshModels').disabled = true;
+  $('serverStatus').textContent = 'Checking model servers…';
   try {
-    const h = await api('/health');
-    state.health = h;
-    const dot = $('health');
-    const anyCloud = h.cloud?.enabled && h.cloud.ok;
-    dot.className = 'health ' + (h.ollama ? 'ok' : anyCloud ? 'cloud' : 'bad');
-    dot.title = h.ollama
-      ? `Ollama connected (${h.host})`
-      : anyCloud ? `Ollama not running — cloud (${h.cloud.service}) is available`
-        : `Ollama not reachable at ${h.host}`;
-  } catch {}
-  try {
-    const { models, errors } = await api('/models');
+    const { models, errors, servers } = await api('/models', { cache: 'no-store' });
+    if (request !== discovery) return;
     state.models = models;
-
-    // Group the picker so it's always obvious which model costs money.
-    const group = (where, label) => {
-      const list = models.filter((m) => (where === 'cloud' ? isCloud(m.name) : !isCloud(m.name)));
-      if (!list.length) return '';
-      return `<optgroup label="${label}">` +
-        list.map((m) => `<option value="${esc(m.name)}">${esc(modelLabel(m))}</option>`).join('') +
-        '</optgroup>';
-    };
-    const opts = group('local', 'Local & network servers') + group('cloud', 'Cloud · billed per word');
-    $('modelSelect').innerHTML = opts;
-    $('set-model').innerHTML = opts;
-    if (!models.length) $('modelSelect').add(new Option('No models online', ''));
-
-    // Prefer the saved default, then whatever this browser last used, and only
-    // fall back to a cloud model if there's nothing local.
-    const preferred = state.settings?.defaultModel || state.model;
-    if (!models.find((m) => m.name === preferred)) {
-      state.model = (models.find((m) => !isCloud(m.name)) || models[0])?.name || '';
-    } else state.model = preferred;
-    $('modelSelect').value = state.model;
-    $('set-model').value = state.model;
-    if ($('settingsModal').open && !state.providerReady && !$('modelProfiles').matches(':focus-within')) profiles.open();
+    const preferred = state.providerReady ? state.model : state.settings?.defaultModel || state.model;
+    const saved = $('set-model').value || state.settings?.defaultModel;
+    fillModels($('modelSelect'), models, preferred);
+    state.model = $('modelSelect').value;
+    fillModels($('set-model'), models, saved || state.model);
+    state.serverReport = servers.map(server => server.label + ' · ' +
+      (server.error || server.count + (server.count === 1 ? ' model' : ' models'))).join('\n') || 'Ollama and network discovery are off.';
+    showServerStatus();
+    if ($('settingsModal').open) profiles.refreshModels();
+    profiles.showBudget();
+    if (state.view === 'review' && !review.busy()) review.refresh();
+    const problems = servers.filter(server => server.error).map(server => server.label + ' · ' + server.error);
+    if (errors?.cloud) problems.push('Cloud provider · ' + errors.cloud);
+    if (problems.length) toast(problems.join(' · '), 'err');
+    else if (state.providerReady) toast('Found ' + models.length + ' models.', 'ok');
     state.providerReady = true;
-
-    if (state.view === 'review') review.refresh();
-    if (errors?.network) toast('Network model server: ' + errors.network, 'err');
-    if (errors?.cloud) toast('Cloud provider: ' + errors.cloud, 'err');
-  } catch (e) { toast('Could not list models: ' + e.message, 'err'); }
+  } catch (e) {
+    if (request !== discovery) return;
+    state.serverReport = 'Could not list models: ' + e.message;
+    $('serverStatus').textContent = state.serverReport;
+    toast(state.serverReport, 'err');
+  } finally {
+    if (request === discovery) $('refreshModels').disabled = false;
+  }
 }
 
 // ============================================================
@@ -301,6 +317,7 @@ function openSettings() {
     $(input).value = s[group][key];
     $(output).textContent = fmt(s[group][key]);
   }
+  $('set-default-enabled').checked = s.defaultOllamaEnabled !== false;
   $('set-network-enabled').checked = !!s.network?.enabled;
   $('set-network-type').value = s.network?.type || 'ollama';
   $('set-network-url').value = s.network?.baseUrl || '';
@@ -311,11 +328,12 @@ function openSettings() {
   $('set-autosummary').checked = s.context.autoSummary;
   $('set-fullwidth').checked = s.editor.fullWidth !== false;
   $('set-spell').checked = s.editor.spellcheck;
-  $('set-model').value = s.defaultModel || state.model;
+  $('set-model').value = modelInstalled(s.defaultModel) ? s.defaultModel : state.model;
   renderThemePicker(s.appearance?.theme || 'inkwell');
   renderCloudSettings();
   renderVoiceSettings();
   renderImageSettings();
+  showServerStatus();
   renderConn();
   profiles.open();
   const dlg = $('settingsModal');
@@ -589,13 +607,8 @@ async function renderVoiceSettings() {
 
 async function renderConn() {
   try {
+    if (!state.settings?.cloud?.enabled) { $('cloudHint').textContent = ''; return; }
     const h = await api('/health');
-    const local = state.models.filter((m) => !isCloud(m.name)).length;
-    $('connInfo').innerHTML = `Host <b>${esc(h.host)}</b><br>
-      Status <span class="${h.ollama ? 'ok' : 'bad'}">${h.ollama ? '● connected' : '● not reachable'}</span><br>
-      Models installed <b>${local}</b>` +
-      // Say what actually failed rather than making them go and find out.
-      (h.ollama ? '' : `<br><span class="submeta">${esc(h.reason || 'Start Ollama, then hit refresh.')}</span>`);
     if (h.cloud?.enabled) {
       $('cloudHint').innerHTML = h.cloud.ok
         ? `<span class="ok">● key accepted</span> — cloud models appear in the picker under “Cloud”.`
@@ -604,7 +617,7 @@ async function renderConn() {
       $('cloudHint').textContent = '';
     }
   } catch {
-    $('connInfo').textContent = 'Could not reach the Inkwell server.';
+    $('cloudHint').textContent = 'Could not check the cloud provider.';
   }
 }
 
@@ -627,6 +640,18 @@ async function renderCloudSettings() {
   $('cloudBox').hidden = !s.cloud?.enabled;
 }
 
+function serverSettings() {
+  return {
+    defaultOllamaEnabled: $('set-default-enabled').checked,
+    network: {
+      enabled: $('set-network-enabled').checked,
+      type: $('set-network-type').value,
+      baseUrl: $('set-network-url').value.trim(),
+      apiKey: $('set-network-key').value,
+    },
+  };
+}
+
 function collectSettings() {
   const s = JSON.parse(JSON.stringify(state.settings));
   s.appearance = { theme: document.querySelector('[data-theme-choice].on')?.dataset.themeChoice || 'inkwell' };
@@ -635,7 +660,7 @@ function collectSettings() {
     if (!$(id).reportValidity()) throw new Error('Check the token limits.');
   }
   if (s.generation.num_predict + 1024 > s.generation.num_ctx) throw new Error('Reserve at least 1,024 tokens for input.');
-  s.network = { enabled: $('set-network-enabled').checked, type: $('set-network-type').value, baseUrl: $('set-network-url').value.trim(), apiKey: $('set-network-key').value };
+  Object.assign(s, serverSettings());
   s.chunkTokens = +$('set-chunk').value;
   s.context.includeBible = $('set-bible').checked;
   s.context.includeSummary = $('set-summary').checked;
@@ -687,6 +712,7 @@ async function resetSettings() {
   if (!confirm('Reset all settings to their defaults?')) return;
   state.settings = await api('/settings/reset', { method: 'POST' });
   applySettings();
+  refreshProvider();
   openSettings();
   toast('Settings reset to defaults.', 'ok');
 }
@@ -1447,7 +1473,7 @@ function ensureModel(errEl, retry, task = 'plan') {
   showPlanError(errEl, new Error(`model '${state.model || 'none selected'}' not found`), retry);
   const fallback = modelInstalled(state.settings?.defaultModel) ? state.settings.defaultModel : first;
   if (fallback) {
-    state.model = fallback; $('modelSelect').value = fallback;
+    state.model = fallback; $('modelSelect').value = fallback; showServerStatus();
     localStorage.setItem('inkwell.model', fallback);
   }
   return false;
@@ -4139,7 +4165,7 @@ function wire() {
   });
   els('.railbtn').forEach((b) => (b.onclick = () => go(b.dataset.nav)));
   els('#seg button').forEach((b) => (b.onclick = () => go(b.dataset.seg)));
-  $('modelSelect').onchange = (e) => { state.model = e.target.value; localStorage.setItem('inkwell.model', state.model); profiles.showBudget(); if (state.view === 'review') review.refresh(); };
+  $('modelSelect').onchange = (e) => { state.model = e.target.value; showServerStatus(); localStorage.setItem('inkwell.model', state.model); profiles.showBudget(); if (state.view === 'review') review.refresh(); };
   // settings
   $('settingsBtn').onclick = $('homeSettings').onclick = openSettings;
   $('reviewModelSettings').onclick = () => {
@@ -4178,7 +4204,17 @@ function wire() {
     catch (error) { toast(error.message, 'err'); }
   };
   $('setReset').onclick = resetSettings;
-  $('set-refresh').onclick = async () => { await refreshProvider(); renderConn(); toast('Models refreshed.'); };
+  $('refreshModels').onclick = () => refreshProvider();
+  $('set-refresh').onclick = async () => {
+    $('set-refresh').disabled = true;
+    try {
+      const saved = await api('/settings', { method: 'PUT', body: { ...state.settings, ...serverSettings() } });
+      state.settings = saved;
+      $('set-network-key').value = saved.network.apiKey;
+      await refreshProvider();
+    } catch (e) { $('serverStatus').textContent = e.message; }
+    finally { $('set-refresh').disabled = false; }
+  };
   $('set-cloud-enabled').addEventListener('change', (e) => { $('cloudBox').hidden = !e.target.checked; });
   $('set-cloud-service').addEventListener('change', (e) => {
     const svc = state.cloudServices?.find((x) => x.id === e.target.value);

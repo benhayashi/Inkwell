@@ -34,6 +34,12 @@ test('saved network server supports discovery, authenticated Ollama and OpenAI s
   const baseUrl = 'http://127.0.0.1:'+server.address().port;
   await store.saveSettings({network:{enabled:true,type:'ollama',baseUrl,apiKey:'test-secret'}});
   assert.ok((await listRunners()).models.some(m=>m.name==='network::writer'));
+  await store.saveSettings({ defaultOllamaEnabled: false });
+  const discovered = await listRunners();
+  assert.deepEqual(discovered.servers.map(server => server.key), ['network']);
+  assert.equal(discovered.servers[0].count, 1);
+  assert.equal(discovered.models[0].server, 'Ollama · ' + new URL(baseUrl).host);
+  await assert.rejects(ollama.chatOnce({ model: 'writer', messages: [] }), /disabled/);
   const args={model:'network::writer',messages:[{role:'user',content:'Hello'}],options:{num_predict:500}};
   assert.equal(await ollama.chatOnce(args),'Native answer.');
   assert.equal(captured.at(-1).key,'Bearer test-secret');

@@ -109,7 +109,7 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
     const root = $('modelProfiles');
     root.replaceChildren();
     rows.clear();
-    const available = state.models.filter(m => localModel(m.name) && !/embed/i.test(m.name + ' ' + (m.family || '')));
+    const available = () => state.models.filter(m => localModel(m.name) && !/embed/i.test(m.name + ' ' + (m.family || '')));
     for (const [task, label] of Object.entries(tasks)) {
       const initial = budget(state.settings, task, state.model);
       const box = document.createElement('details');
@@ -128,13 +128,17 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
       const meter = box.querySelector('meter');
       const description = box.querySelector('summary span');
       box.querySelector('summary b').textContent = label;
-      model.add(new Option('Follow top bar', ''));
-      for (const item of available) model.add(new Option(item.name, item.name));
-      model.value = state.settings.profiles?.[task]?.model || '';
-      if (initial.model && state.settings.profiles?.[task]?.model && !model.value) {
-        model.add(new Option('Unavailable · ' + initial.model, initial.model));
-        model.value = initial.model;
+      function fillOptions(selected) {
+        model.replaceChildren(new Option('Follow top bar', ''));
+        for (const item of available()) {
+          model.add(new Option(item.server + ' · ' + item.name.replace(/^[^:]+::/, ''), item.name));
+        }
+        if (selected && !available().some(item => item.name === selected)) {
+          model.add(new Option('Unavailable · ' + selected, selected));
+        }
+        model.value = selected;
       }
+      fillOptions(state.settings.profiles?.[task]?.model || '');
       context.value = initial.context;
       output.value = initial.output;
       let details = {};
@@ -168,7 +172,7 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
       function draw() {
         const p = read();
         const limits = budget({ profiles: { [task]: p } }, task, $('set-model').value, details.maximum);
-        const item = available.find(m => m.name === limits.model);
+        const item = available().find(m => m.name === limits.model);
         description.textContent = (p.model || 'Top bar') + ' · ' + nf(p.context) + ' / ' + nf(p.output);
         meter.value = Math.min(100, 100 * p.output / Math.max(p.context, 1));
         const facts = [item?.size && gib(item.size) + ' on disk',
@@ -188,7 +192,7 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
       }
       async function inspect(mode = 'auto') {
         const name = model.value || $('set-model').value;
-        const item = available.find(m => m.name === name);
+        const item = available().find(m => m.name === name);
         details = {};
         error = item ? '' : 'Choose an installed local model for task controls.';
         modes(mode);
@@ -243,7 +247,7 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
         if (prof.thinking) modes(prof.thinking);
         draw();
       }
-      rows.set(task, { read, draw, box, inspect, reset: clearTask, applyPreset, enabled: () => changed || (!reset && !!state.settings.profiles?.[task]) });
+      rows.set(task, { fillOptions, read, draw, box, inspect, reset: clearTask, applyPreset, enabled: () => changed || (!reset && !!state.settings.profiles?.[task]) });
       root.append(box);
       inspect(initial.thinking);
     }
@@ -331,5 +335,14 @@ export function setupProfiles({ api, state, currentChapter, toast, flush }) {
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || response.statusText);
     location.reload();
   });
-  return { open, collect, showBudget };
+  function refreshModels() {
+    for (const row of rows.values()) {
+      const profile = row.read();
+      row.fillOptions(profile.model);
+      row.inspect(profile.thinking);
+    }
+    refreshAdvisor();
+  }
+
+  return { refreshModels, open, collect, showBudget };
 }

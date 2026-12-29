@@ -346,7 +346,7 @@ app.post('/api/models/sample', asyncH(async (req, res) => {
 // ---- Provider / health ----
 app.get('/api/health', asyncH(async (_req, res) => {
   const settings = await store.getSettings();
-  const local = await ollamaDiagnose();
+  const local = settings.defaultOllamaEnabled === false ? { ok: false, reason: "Disabled" } : await ollamaDiagnose();
   const cloud = cloudConfigured(settings);
   res.json({
     ollama: local.ok,
@@ -358,7 +358,7 @@ app.get('/api/health', asyncH(async (_req, res) => {
 
 app.get('/api/models', asyncH(async (_req, res) => {
   const settings = await store.getSettings();
-  const out = await listRunners();
+  const out = await listRunners(settings);
 
   // Cloud models are additive and never block the local list.
   if (cloudConfigured(settings)) {
