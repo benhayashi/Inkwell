@@ -19,7 +19,7 @@ import { Readable } from 'node:stream';
 
 import os from 'node:os';
 
-import { listRunners, providerFor, cloudProvider, cloudConfigured, isCloudModel, ollama, ollamaDiagnose, OLLAMA_HOST, CLOUD_SERVICES, CLOUD_PREFIX } from './lib/ollama.js';
+import { networkModels, listRunners, providerFor, cloudProvider, cloudConfigured, isCloudModel, ollama, ollamaDiagnose, OLLAMA_HOST, CLOUD_SERVICES, CLOUD_PREFIX } from './lib/ollama.js';
 import * as store from './lib/store.js';
 import { systemPrompt, buildWriteMessages } from './lib/context.js';
 import { interviewMessages, outlineMessages, bibleSeedMessages, summaryMessages, nextQuestionMessages, validateInterviewSuggestion, refineOutlineMessages, designMessages, spreadPlanMessages, visualBibleMessages, illustrationMessages } from './lib/prompts.js';
@@ -354,6 +354,18 @@ app.get('/api/health', asyncH(async (_req, res) => {
     host: OLLAMA_HOST,
     cloud: cloud ? { enabled: true, service: settings.cloud.service, ok: await cloudProvider(settings).health() } : { enabled: false },
   });
+}));
+
+app.post('/api/models/test-network', asyncH(async (req, res) => {
+  const settings = await store.getSettings();
+  try {
+    const network = store.networkSettings(settings.network, { ...req.body, enabled: true });
+    const models = await networkModels(network);
+    const path = network.type === 'openai' ? '/models' : '/api/tags';
+    res.json({ url: network.baseUrl + path, models: models.map(model => model.name.slice(9)) });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
 }));
 
 app.get('/api/models', asyncH(async (_req, res) => {

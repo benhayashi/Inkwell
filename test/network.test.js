@@ -61,7 +61,20 @@ test('saved network server supports discovery, authenticated Ollama and OpenAI s
   const {gunzipSync}=await import('node:zlib');
   assert.ok(!gunzipSync(await backup(true)).includes('test-secret'));
   await store.saveSettings({network:{enabled:true,type:'openai',baseUrl,apiKey:''}});
+  const unauthenticated = await listRunners({ ...await store.getSettings(), defaultOllamaEnabled: false });
+  assert.deepEqual(unauthenticated.models.map(m => m.name), ['network::writer']);
+  assert.equal(captured.at(-1).url, '/v1/models');
+  assert.equal(captured.at(-1).key, undefined);
   await ollama.chatOnce(args);
+  assert.equal(captured.at(-1).url, '/v1/chat/completions');
   assert.equal(captured.at(-1).key,undefined);
+  for (const suffix of ['/v1/', '/v1/models', '/v1/chat/completions']) {
+    const server = store.networkSettings({}, { enabled:true, type:'openai', baseUrl:baseUrl+suffix });
+    assert.equal(server.baseUrl, baseUrl+'/v1');
+  }
+  const native = store.networkSettings({}, {enabled:true,type:'ollama',baseUrl:baseUrl+'/v1'});
+  assert.equal(native.baseUrl, baseUrl);
+  assert.equal(store.networkSettings({}, {enabled:true,type:'openai',baseUrl:baseUrl+'/proxy/v1/'}).baseUrl,baseUrl+'/proxy/v1');
+  assert.throws(() => store.networkSettings({baseUrl,apiKey:'secret'}, {enabled:true,type:'ollama',baseUrl:'https://other.example',apiKey:store.KEY_MASK}), /changed/);
   await assert.rejects(store.saveSettings({network:{enabled:true,baseUrl:'file:///tmp/models'}}));
 });

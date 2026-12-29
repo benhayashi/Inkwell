@@ -317,6 +317,7 @@ function openSettings() {
     $(input).value = s[group][key];
     $(output).textContent = fmt(s[group][key]);
   }
+  resetNetworkTest();
   $('set-default-enabled').checked = s.defaultOllamaEnabled !== false;
   $('set-network-enabled').checked = !!s.network?.enabled;
   $('set-network-type').value = s.network?.type || 'ollama';
@@ -638,6 +639,41 @@ async function renderCloudSettings() {
   // The server sends a mask, never the key itself.
   $('set-cloud-key').value = s.cloud?.apiKey || '';
   $('cloudBox').hidden = !s.cloud?.enabled;
+}
+
+let networkTest;
+function resetNetworkTest() {
+  networkTest?.abort();
+  $('testNetwork').disabled = false;
+  $('networkResult').textContent = '';
+  $('networkModels').hidden = true;
+  $('networkModels').replaceChildren();
+}
+
+async function testNetwork() {
+  resetNetworkTest();
+  const controller = networkTest = new AbortController();
+  $('testNetwork').disabled = true;
+  $('networkResult').textContent = 'Requesting the model list…';
+  try {
+    const { url, models } = await api('/models/test-network', {
+      method: 'POST', body: serverSettings().network, signal: controller.signal,
+    });
+    if (controller.signal.aborted) return;
+    $('networkResult').textContent = 'Connected to ' + url + ' · ' + models.length +
+      (models.length === 1 ? ' model' : ' models') + '. ' +
+      (models.length ? 'Click Connect & refresh models to use this server.' : 'The server returned an empty list.');
+    for (const name of models) {
+      const item = document.createElement('li');
+      item.textContent = name;
+      $('networkModels').append(item);
+    }
+    $('networkModels').hidden = !models.length;
+  } catch (error) {
+    if (!controller.signal.aborted) $('networkResult').textContent = error.message;
+  } finally {
+    if (!controller.signal.aborted) $('testNetwork').disabled = false;
+  }
 }
 
 function serverSettings() {
@@ -4205,12 +4241,21 @@ function wire() {
   };
   $('setReset').onclick = resetSettings;
   $('refreshModels').onclick = () => refreshProvider();
+  $('testNetwork').onclick = testNetwork;
+  for (const id of ['set-network-url', 'set-network-key', 'set-network-type']) {
+    $(id).oninput = () => {
+      resetNetworkTest();
+      if ($('set-network-url').value.trim()) $('set-network-enabled').checked = true;
+    };
+  }
   $('set-refresh').onclick = async () => {
     $('set-refresh').disabled = true;
     try {
       const saved = await api('/settings', { method: 'PUT', body: { ...state.settings, ...serverSettings() } });
       state.settings = saved;
       $('set-network-key').value = saved.network.apiKey;
+      $('set-network-url').value = saved.network.baseUrl;
+      resetNetworkTest();
       await refreshProvider();
     } catch (e) { $('serverStatus').textContent = e.message; }
     finally { $('set-refresh').disabled = false; }

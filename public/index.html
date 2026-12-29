@@ -788,9 +788,12 @@
           <label class="setcheck"><input type="checkbox" id="set-network-enabled"> Network model server</label>
           <label>Protocol<select id="set-network-type"><option value="ollama">Ollama</option><option value="openai">OpenAI-compatible</option></select></label>
           <label>Server URL<input id="set-network-url" type="url" placeholder="http://192.168.1.20:11434"></label>
-          <label>API key (optional)<input id="set-network-key" type="password" autocomplete="off"></label>
+          <label>API key (leave blank for Ollama)<input id="set-network-key" type="password" autocomplete="off"></label>
+          <button type="button" class="btn primary sm" id="testNetwork">Test connection &amp; list models</button>
+          <p class="sethint" role="status" id="networkResult"></p>
+          <ul id="networkModels" hidden></ul>
           <p class="sethint">Use the base URL for Ollama, or the API base path such as https://server.example/v1 for OpenAI-compatible servers. Choose a model by server in the top bar or task controls. OpenAI-compatible servers manage their own context and thinking capabilities.</p>
-          <button type="button" class="btn ghost sm" id="set-refresh">Save servers &amp; refresh models</button>
+          <button type="button" class="btn ghost sm" id="set-refresh">Connect &amp; refresh models</button>
           <div id="serverStatus" role="status" class="sethint"></div>
         </div>
         <label class="setrow">Default model
