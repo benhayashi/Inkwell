@@ -16,6 +16,12 @@ Open [Inkwell on this computer](http://127.0.0.1:4323). The registry stack defau
 
 Copy [.env.example](.env.example) to .env for overrides. Use an absolute writable directory for INKWELL_DATA when deploying through a stack manager. The default bind address is loopback. Inkwell has no account or login screen. Keep it on a trusted machine. Do not expose port 4321 directly to the internet.
 
+### Network model server in Settings
+
+Open **Settings → Models by task → Network model server**. Enable it and select Ollama or OpenAI-compatible. For Ollama enter a base URL such as `http://192.168.1.20:11434`. For an OpenAI-compatible server enter its API base path, such as `https://models.example/v1`. The API key is optional. Save settings, then choose a `network::model` in the top bar or task profiles. Requests originate from the Inkwell server, so the address must be reachable from its container. HTTPS uses the system certificate trust store.
+
+Ollama connections support native context and thinking inspection. OpenAI-compatible connections support model discovery, chat streaming and structured output when the server implements JSON Schema response formats. Context and thinking behavior depend on the server. Keys stay in the local settings file and are omitted from exports. Imported settings disable the saved network connection until you enable it again.
+
 ### Model routing
 
 The primary model server uses INKWELL_OLLAMA_URL in Compose or OLLAMA_HOST with npm. To add servers, set a comma-separated list of trusted names and base URLs, then recreate the container.

@@ -225,7 +225,7 @@ async function refreshProvider() {
         list.map((m) => `<option value="${esc(m.name)}">${esc(modelLabel(m))}</option>`).join('') +
         '</optgroup>';
     };
-    const opts = group('local', 'On your machine') + group('cloud', 'Cloud · billed per word');
+    const opts = group('local', 'Local & network servers') + group('cloud', 'Cloud · billed per word');
     $('modelSelect').innerHTML = opts;
     $('set-model').innerHTML = opts;
     if (!models.length) $('modelSelect').add(new Option('No models online', ''));
@@ -242,6 +242,7 @@ async function refreshProvider() {
     state.providerReady = true;
 
     if (state.view === 'review') review.refresh();
+    if (errors?.network) toast('Network model server: ' + errors.network, 'err');
     if (errors?.cloud) toast('Cloud provider: ' + errors.cloud, 'err');
   } catch (e) { toast('Could not list models: ' + e.message, 'err'); }
 }
@@ -300,6 +301,10 @@ function openSettings() {
     $(input).value = s[group][key];
     $(output).textContent = fmt(s[group][key]);
   }
+  $('set-network-enabled').checked = !!s.network?.enabled;
+  $('set-network-type').value = s.network?.type || 'ollama';
+  $('set-network-url').value = s.network?.baseUrl || '';
+  $('set-network-key').value = s.network?.apiKey || '';
   $('set-chunk').value = s.chunkTokens || 3000;
   $('set-bible').checked = s.context.includeBible;
   $('set-summary').checked = s.context.includeSummary;
@@ -630,6 +635,7 @@ function collectSettings() {
     if (!$(id).reportValidity()) throw new Error('Check the token limits.');
   }
   if (s.generation.num_predict + 1024 > s.generation.num_ctx) throw new Error('Reserve at least 1,024 tokens for input.');
+  s.network = { enabled: $('set-network-enabled').checked, type: $('set-network-type').value, baseUrl: $('set-network-url').value.trim(), apiKey: $('set-network-key').value };
   s.chunkTokens = +$('set-chunk').value;
   s.context.includeBible = $('set-bible').checked;
   s.context.includeSummary = $('set-summary').checked;

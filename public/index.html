@@ -818,6 +818,13 @@
         <label class="setrow">Default section size in tokens<input id="set-chunk" type="number" required min="128" max="131072"></label>
         <p class="sethint">Used for import, chapter summaries and new reviews. The available context may reduce this size. Additional Ollama servers appear as server::model. Configure them with INKWELL_OLLAMA_ENDPOINTS.</p>
         <p class="sethint">Choose an installed Ollama model for each job. Edits here override the general generation limits for that task. Save settings to apply them across books.</p>
+        <details class="report"><summary>Network model server</summary>
+          <label class="setcheck"><input type="checkbox" id="set-network-enabled"> Enable network models</label>
+          <label>Protocol<select id="set-network-type"><option value="ollama">Ollama</option><option value="openai">OpenAI-compatible</option></select></label>
+          <label>Server URL<input id="set-network-url" type="url" placeholder="http://192.168.1.20:11434"></label>
+          <label>API key (optional)<input id="set-network-key" type="password" autocomplete="off"></label>
+          <p class="sethint">Use the base URL for Ollama, or the API base path such as https://server.example/v1 for OpenAI-compatible servers. Save settings to load models, then select network::model in the top bar or task controls. OpenAI-compatible servers manage their own context and thinking capabilities.</p>
+        </details>
         <div id="modelProfiles"></div>
         <p class="sethint">The context includes instructions, story memory, input and response. Estimates use English prose and reserve a third of the response for possible thinking unless disabled. Actual speed and usable context depend on the model, cache and GPU load.</p>
         <button class="btn ghost sm" id="resetProfiles">Use general defaults for all tasks</button>

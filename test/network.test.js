@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { ollama, listRunners } from '../lib/ollama.js';
+import { prepareCall } from '../lib/workflow.js';
+
+test('saved network server supports discovery, authenticated Ollama and OpenAI structured and streaming calls', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inkwell-network-'));
+  process.env.INKWELL_BOOKS = path.join(root, 'books');
+  const captured = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : {};
+    captured.push({url:req.url, key:req.headers.authorization, body});
+    res.setHeader('Content-Type','application/json');
+    if (req.url === '/api/tags') return res.end(JSON.stringify({models:[{name:'writer'}]}));
+    if (req.url === '/v1/models') return res.end(JSON.stringify({data:[{id:'writer'}]}));
+    if (req.url === '/api/show') return res.end(JSON.stringify({capabilities:['completion'],model_info:{}}));
+    if (req.url === '/api/chat') return res.end(JSON.stringify({message:{content:'Native answer.'},done_reason:'stop'}));
+    if (body.stream) {
+      res.setHeader('Content-Type','text/event-stream');
+      res.write('data: '+JSON.stringify({choices:[{delta:{content:'<think>hidden</think>Stream answer.'}}]})+'\n\n');
+      return res.end('data: '+JSON.stringify({choices:[{delta:{},finish_reason:'length'}]}));
+    }
+    res.end(JSON.stringify({choices:[{message:{content:'{"summary":"Done"}'},finish_reason:'stop'}]}));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{ server.close(); await fs.rm(root,{recursive:true,force:true}); });
+  const store = await import('../lib/store.js');
+  const baseUrl = 'http://127.0.0.1:'+server.address().port;
+  await store.saveSettings({network:{enabled:true,type:'ollama',baseUrl,apiKey:'test-secret'}});
+  assert.ok((await listRunners()).models.some(m=>m.name==='network::writer'));
+  const args={model:'network::writer',messages:[{role:'user',content:'Hello'}],options:{num_predict:500}};
+  assert.equal(await ollama.chatOnce(args),'Native answer.');
+  assert.equal(captured.at(-1).key,'Bearer test-secret');
+  await store.saveSettings({network:{enabled:true,type:'openai',baseUrl:baseUrl+'/v1/',apiKey:store.KEY_MASK}});
+  assert.ok((await listRunners()).models.some(m=>m.name==='network::writer'));
+  const profile={model:args.model,context:8192,output:2048,thinking:'auto'};
+  const prepared=await prepareCall({profiles:{review:profile}},'review',args);
+  assert.equal(prepared.options.num_predict,2048);
+  await ollama.chatOnce({...prepared,format:{type:'object',properties:{summary:{type:'string'}},required:['summary']}});
+  assert.equal(captured.at(-1).body.model,'writer');
+  assert.equal(captured.at(-1).body.response_format.type,'json_schema');
+  assert.equal(captured.at(-1).key,'Bearer test-secret');
+  const stream=await ollama.chatStream(args);
+  const events=(await new Response(stream).text()).trim().split('\n').map(JSON.parse);
+  assert.equal(events.map(e=>e.message.content).join(''),'Stream answer.');
+  assert.equal(events.at(-1).metrics.reason,'length');
+  assert.equal(store.redactSettings(await store.getSettings()).network.apiKey,store.KEY_MASK);
+  const {backup}=await import('../lib/backup.js');
+  const {gunzipSync}=await import('node:zlib');
+  assert.ok(!gunzipSync(await backup(true)).includes('test-secret'));
+  await store.saveSettings({network:{enabled:true,type:'openai',baseUrl,apiKey:''}});
+  await ollama.chatOnce(args);
+  assert.equal(captured.at(-1).key,undefined);
+  await assert.rejects(store.saveSettings({network:{enabled:true,baseUrl:'file:///tmp/models'}}));
+});
