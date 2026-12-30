@@ -303,4 +303,5 @@ test('HTTP endpoints forward adherence/temperature and support /api/bible/cull a
   const condensed = await condenseRes.json();
   assert.equal(condensed.text, 'Short thematic rule.');
   assert.equal(captured[2].options.temperature, 0.05);
+  assert.ok(captured[2].options.num_predict >= 1024);
 });

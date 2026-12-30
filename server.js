@@ -195,7 +195,8 @@ async function runEditorialCall(settings, task, { model, messages, format, optio
     onStats: value => { stats = value; },
   });
 
-  const isTruncated = () => stats?.reason === 'length' || (stats && !stats.reason && stats.generated >= limits.output);
+  const effectiveOutput = callArgs.options?.num_predict ?? limits.output;
+  const isTruncated = () => stats?.reason === 'length' || (stats && !stats.reason && stats.generated >= effectiveOutput);
   let answer = '';
   let err = null;
   try {
@@ -258,7 +259,7 @@ async function runEditorialCall(settings, task, { model, messages, format, optio
   }
   if (isTruncated()) {
     const taskName = task === 'refine' ? 'Rewrite & refine' : 'Review & import';
-    const countNote = `${stats?.generated ?? limits.output}/${limits.output} tokens`;
+    const countNote = `${stats?.generated ?? effectiveOutput}/${effectiveOutput} tokens`;
     const thinkNote = stats?.hasThinking ? '; model thinking consumed part of the response budget' : '';
     const e = new Error(
       `Response cut short (${countNote}${thinkNote}). Raise Response tokens in Settings → Models by task → ${taskName}, set Thinking to Off, or use smaller sections.`
