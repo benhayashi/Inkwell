@@ -4167,7 +4167,7 @@ function wire() {
   });
   profiles = setupProfiles({ api, state, currentChapter, toast, flush: flushEdits });
   cardTools = setupCardControls({
-    state, collect: collectBible, persist: persistBible, toast,
+    state, api, collect: collectBible, persist: persistBible, toast,
     refresh() { renderBible(); renderContext(); }
   });
   memorySync = setupMemory({

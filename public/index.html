@@ -358,7 +358,12 @@
               <div class="backup-buttons">
                 <button type="button" class="btn gold-ghost sm" id="canonSave">Save protections</button>
                 <button type="button" class="btn ghost sm" id="canonMerge">Preview merge</button>
+                <button type="button" class="btn ghost sm" id="canonAiMerge">AI-assisted merge</button>
+                <label>Duplicate matching<select id="canonSensitivity"><option value="exact">Same name</option><option value="broad">Include shared first names</option></select></label>
+                <button type="button" class="btn ghost sm" id="canonDuplicates">Find duplicates</button>
+                <button type="button" class="btn ghost sm" id="canonExact">Preview same-name merges</button>
               </div>
+              <div id="canonCandidates"></div>
               <div id="canonPreview" hidden><pre></pre><button class="btn primary sm" id="canonApply">Merge and save</button></div>
               <p role="status" id="canonMessage"></p>
             </section>
@@ -1065,6 +1070,6 @@
 </dialog>
 
 <script src="vendor/jszip.min.js"></script>
-<script type="module" src="app.js?v=scenes1"></script>
+<script type="module" src="app.js?v=charactermerge2"></script>
 </body>
 </html>

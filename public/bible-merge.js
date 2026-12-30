@@ -1,9 +1,9 @@
-import { identifyCards, mergeCards, matchesName } from './canon.js';
+import { identifyCards, mergeCards, matchesName, identity } from './canon.js';
 
 const $ = id => document.getElementById(id);
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 
-export function setupCardControls({ state, collect, persist, refresh, toast }) {
+export function setupCardControls({ state, api, collect, persist, refresh, toast }) {
   const kind = $('canonKind'), keep = $('canonKeep'), from = $('canonFrom');
   const status = $('canonMessage');
   let undo, preview;
@@ -95,6 +95,63 @@ export function setupCardControls({ state, collect, persist, refresh, toast }) {
     $('canonPreview').querySelector('pre').textContent = JSON.stringify(result,null,2);
     $('canonPreview').hidden = false;
     status.textContent = 'Both versions of conflicting details are shown together. Review before merging.';
+  });
+  $('canonDuplicates').onclick = safe(() => {
+    const cards = identifyCards(collect()).characters || [];
+    const list = $('canonCandidates');
+    list.replaceChildren();
+    for (let i = 0; i < cards.length; i++) for (let j = i + 1; j < cards.length; j++) {
+      const a = identity(cards[i].name), b = identity(cards[j].name);
+      if (!a || !b || !(a === b || ($('canonSensitivity').value === 'broad' && a.split(' ')[0] === b.split(' ')[0]))) continue;
+      const button = document.createElement('button');
+      button.className = 'btn ghost sm';
+      button.textContent = cards[i].name + ' ↔ ' + cards[j].name;
+      button.onclick = () => { kind.value = 'characters'; open(); keep.value = cards[i].id; fields(); from.value = cards[j].id; $('canonMerge').click(); };
+      list.append(button);
+    }
+    status.textContent = list.children.length ? 'Select a pair to preview the merge.' : 'No matching pairs found.';
+  });
+  $('canonExact').onclick = safe(() => {
+    kind.value = 'characters';
+    open();
+    const before = edited();
+    let after = before, count = 0;
+    if (!after.characters?.length) throw new Error('There are no character cards to merge.');
+    for (let i = 0; i < after.characters.length; i++) {
+      const card = after.characters[i];
+      if (!identity(card.name)) continue;
+      let duplicate;
+      while ((duplicate = after.characters.slice(i + 1).find(c => identity(c.name) === identity(card.name)))) {
+        after = mergeCards(after,'characters',card.id,duplicate.id);
+        count++;
+      }
+    }
+    if (!count) throw new Error('No characters share the same name.');
+    preview = {book:state.book,before,after};
+    $('canonPreview').querySelector('pre').textContent = JSON.stringify(after.characters,null,2);
+    $('canonPreview').hidden = false;
+    status.textContent = count + ' same-name merges ready for review.';
+  });
+  $('canonAiMerge').onclick = safe(async () => {
+    const before = edited(), book = state.book, group = kind.value;
+    const keepId = keep.value, fromId = from.value;
+    const after = mergeCards(before,group,keepId,fromId);
+    const card = after[group].find(c => c.id === keepId);
+    if (group !== 'characters') throw new Error('AI-assisted merge currently supports characters.');
+    status.textContent = 'Preparing an AI merge preview…';
+    const result = await api('/bible/ai-edit',{method:'POST',body:{model:state.model,meta:book.meta,
+      bible:{characters:[card],locations:[],themes:[],timeline:[]},context:JSON.stringify(card),outlineSummary:'',
+      instruction:'Combine the character descriptions, roles and arcs into concise consistent wording. Preserve every fact and identify contradictions. Do not invent details.'}});
+    if (state.book !== book || !same(before,edited())) throw new Error('Cards changed. Preview again.');
+    const ai = result.bible.characters.find(c => identity(c.name) === identity(card.name));
+    if (!ai) throw new Error('The model did not return the selected character.');
+    for (const field of ['description','role','arc']) {
+      if (ai[field] && !card.locked && !card.locks?.includes(field)) card[field] = [card[field],ai[field]].filter(Boolean).join('\n\nAI synthesis: ');
+    }
+    preview = {book,before,after};
+    $('canonPreview').querySelector('pre').textContent = JSON.stringify(card,null,2);
+    $('canonPreview').hidden = false;
+    status.textContent = 'Review the AI synthesis and original facts before saving.';
   });
   $('canonApply').onclick = safe(async () => {
     if (preview?.book !== state.book || !same(preview.before, edited())) throw new Error('Preview the current cards again.');
