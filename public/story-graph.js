@@ -473,7 +473,8 @@ function appendUniqueText(existing, addition) {
   return base + '\n' + add;
 }
 
-export function mergeChapterCards(bible = {}, extracted = {}, chapterId = '', _chapterTitle = '') {
+export function mergeChapterCards(bible = {}, extracted = {}, chapterId = '', _chapterTitle = '', options = {}) {
+  const existingOnly = Boolean(options?.existingOnly);
   const next = structuredClone(bible || {});
   next.characters ||= [];
   next.locations ||= [];
@@ -486,6 +487,7 @@ export function mergeChapterCards(bible = {}, extracted = {}, chapterId = '', _c
     if (!name) continue;
     let entry = next.characters.find((c) => matchesName(c,name));
     if (!entry) {
+      if (existingOnly) continue;
       entry = {
         name,
         role: String(raw.role || '').trim(),
@@ -558,6 +560,7 @@ export function mergeChapterCards(bible = {}, extracted = {}, chapterId = '', _c
     if (!name) continue;
     let entry = next.locations.find((l) => matchesName(l,name));
     if (!entry) {
+      if (existingOnly) continue;
       entry = {
         name,
         type: String(raw.type || '').trim(),
@@ -608,6 +611,7 @@ export function mergeChapterCards(bible = {}, extracted = {}, chapterId = '', _c
     if (!name) continue;
     let entry = next.themeLinks.find((t) => matchesName(t,name));
     if (!entry) {
+      if (existingOnly) continue;
       const cat = String(raw.category || 'Theme').trim() || 'Theme';
       const color = CARD_COLORS[next.themeLinks.length % CARD_COLORS.length];
       entry = {

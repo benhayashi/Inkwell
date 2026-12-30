@@ -97,6 +97,12 @@ export function cleanupRows(bible) {
       rows.push({field:group,group,name:card.name,existing:card,previous,value:previous,card:true,titles:[],details:new Set()});
     }
   }
+  for (const card of bible.themeLinks || []) {
+    const previous = card.statement || '';
+    if (card.locked || card.locks?.includes('statement') || !previous.trim()) continue;
+    if (previous.length < 160 && !previous.includes('\n')) continue;
+    rows.push({field:'themeLinks',group:'themeLinks',name:card.name,existing:card,previous,value:previous,card:true,titles:[],details:new Set()});
+  }
   for (const field of ['themes','timeline']) {
     if (bible.locks?.includes(field)) continue;
     const entries = bible[field] || [];
@@ -118,8 +124,9 @@ export function applyRows(bible, rows) {
       next[row.field] = [...new Set(value.split('\n').map(s=>s.trim()).filter(Boolean))];
     } else if (row.existing) {
       const card = entries[bible[row.field].indexOf(row.existing)];
-      if (!card || card.locked || card.locks?.includes('description')) throw new Error('Reopen the card before editing.');
-      card.description = value;
+      const targetField = row.field === 'themeLinks' ? 'statement' : 'description';
+      if (!card || card.locked || card.locks?.includes(targetField)) throw new Error('Reopen the card before editing.');
+      card[targetField] = value;
     } else if (row.card) entries.push({name:row.name,description:value});
     else entries.push(value);
   }

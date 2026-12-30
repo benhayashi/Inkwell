@@ -1,3 +1,22 @@
+// Pure helper for desktop/drawer/collapsed layout sizing (also unit-tested in Node).
+export function computePanelMetrics({ room, available, active, narrow, left, preference }) {
+  const min = left ? 210 : 290;
+  const max = Math.floor(Math.min(available, left ? 430 : 560));
+  const drawer = narrow || max < min;
+  const width = Math.min(max, Math.max(min, preference?.width || min));
+  const docked = Boolean(active && !drawer && !preference?.closed);
+  return {
+    min,
+    max,
+    drawer,
+    width,
+    docked,
+    state: !active ? 'off' : drawer ? 'drawer' : docked ? 'dock' : 'off',
+    nextAvailable: docked ? available - width : available,
+    showEdgeTab: Boolean(active && !drawer && preference?.closed),
+  };
+}
+
 // Desktop widths belong to this browser. A temporary squeeze never changes a preference.
 export function setupPanels() {
   const shell = document.querySelector('.shell');
@@ -11,27 +30,28 @@ export function setupPanels() {
     const narrow = matchMedia('(max-width: 860px)').matches;
     let available = room - 440;
     for (const panel of panels) {
-      const { node, toggle, divider, left, preference, view } = panel;
+      const { node, toggle, divider, collapseBtn, edgeTab, left, preference, view } = panel;
       const active = book && (!view || !view.hidden);
-      const min = left ? 210 : 290;
-      const max = Math.floor(Math.min(available, left ? 430 : 560));
-      const drawer = narrow || max < min;
-      const width = Math.min(max, Math.max(min, preference.width));
-      const docked = active && !drawer && !preference.closed;
-      if (docked) available -= width;
-      panel.drawer = drawer;
-      panel.width = width;
-      node.dataset.panel = !active ? 'off' : drawer ? 'drawer' : docked ? 'dock' : 'off';
+      const metrics = computePanelMetrics({ room, available, active, narrow, left, preference });
+      available = metrics.nextAvailable;
+      panel.drawer = metrics.drawer;
+      panel.width = metrics.width;
+      panel.min = metrics.min;
+      node.dataset.panel = metrics.state;
       toggle.hidden = !active;
-      toggle.setAttribute('aria-expanded', String(docked || (drawer && node.classList.contains('open'))));
-      divider.hidden = !docked;
-      if (docked) {
-        divider.setAttribute('aria-valuenow', width);
-        divider.setAttribute('aria-valuemin', min);
-        divider.setAttribute('aria-valuemax', max);
-        divider.style[left ? 'left' : 'right'] = (width - 5) + 'px';
+      const expanded = metrics.docked || (metrics.drawer && node.classList.contains('open'));
+      toggle.setAttribute('aria-expanded', String(expanded));
+      divider.hidden = !metrics.docked;
+      collapseBtn.hidden = !metrics.docked;
+      edgeTab.hidden = !metrics.showEdgeTab;
+      edgeTab.setAttribute('aria-expanded', String(metrics.docked));
+      if (metrics.docked) {
+        divider.setAttribute('aria-valuenow', metrics.width);
+        divider.setAttribute('aria-valuemin', metrics.min);
+        divider.setAttribute('aria-valuemax', metrics.max);
+        divider.style[left ? 'left' : 'right'] = (metrics.width - 5) + 'px';
       }
-      workspace.style.setProperty('--' + node.id + '-width', (docked ? width : 0) + 'px');
+      workspace.style.setProperty('--' + node.id + '-width', (metrics.docked ? metrics.width : 0) + 'px');
     }
   }
 
@@ -45,10 +65,33 @@ export function setupPanels() {
     divider.setAttribute('role', 'separator');
     divider.setAttribute('aria-orientation', 'vertical');
     divider.setAttribute('aria-label', 'Resize ' + title);
-    divider.title = 'Drag or use arrow keys to resize. Double-click to reset.';
+    divider.title = 'Drag to resize (drag to edge to collapse). Double-click to reset.';
     divider.tabIndex = 0;
     workspace.append(divider);
-    const panel = { node, toggle, divider, left, preference, view };
+
+    const collapseRow = document.createElement('div');
+    collapseRow.className = 'panel-collapse-row' + (left ? ' left' : ' right');
+    const collapseBtn = document.createElement('button');
+    collapseBtn.type = 'button';
+    collapseBtn.className = 'chipbtn panel-collapse-btn';
+    collapseBtn.setAttribute('aria-controls', node.id);
+    collapseBtn.setAttribute('aria-label', 'Collapse ' + title);
+    collapseBtn.title = 'Collapse ' + title;
+    collapseBtn.textContent = left ? '« Collapse' : 'Collapse »';
+    collapseRow.append(collapseBtn);
+
+    const edgeTab = document.createElement('button');
+    edgeTab.type = 'button';
+    edgeTab.className = 'panel-edge-tab ' + (left ? 'left' : 'right');
+    edgeTab.setAttribute('aria-controls', node.id);
+    edgeTab.setAttribute('aria-expanded', 'false');
+    edgeTab.setAttribute('aria-label', 'Expand ' + title);
+    edgeTab.title = 'Expand ' + title;
+    edgeTab.textContent = left ? '»' : '«';
+    edgeTab.hidden = true;
+    workspace.append(edgeTab);
+
+    const panel = { node, toggle, divider, collapseBtn, edgeTab, left, preference, view, min: left ? 210 : 290 };
     panels.push(panel);
     toggle.setAttribute('aria-controls', node.id);
     toggle.setAttribute('aria-label', 'Toggle ' + title);
@@ -56,6 +99,18 @@ export function setupPanels() {
     function remember() {
       try { localStorage.setItem(key, JSON.stringify(preference)); } catch { /* Private browsing */ }
     }
+    collapseBtn.onclick = () => {
+      preference.closed = true;
+      remember();
+      layout();
+      edgeTab.focus({ preventScroll: true });
+    };
+    edgeTab.onclick = () => {
+      preference.closed = false;
+      remember();
+      layout();
+      collapseBtn.focus({ preventScroll: true });
+    };
     toggle.onclick = () => {
       const opening = toggle.getAttribute('aria-expanded') !== 'true';
       close();
@@ -74,14 +129,30 @@ export function setupPanels() {
       preference.width = Math.min(+divider.getAttribute('aria-valuemax'), Math.max(+divider.getAttribute('aria-valuemin'), value));
       layout();
     }
+    let pendingCollapse = false;
     divider.onpointerdown = e => {
       if (e.button !== 0) return;
       divider.setPointerCapture(e.pointerId);
       const start = panel.width;
-      divider.onpointermove = event => resize(start + (event.clientX - e.clientX) * (left ? 1 : -1));
+      pendingCollapse = false;
+      divider.onpointermove = event => {
+        const raw = start + (event.clientX - e.clientX) * (left ? 1 : -1);
+        pendingCollapse = raw < Math.min(110, panel.min * 0.45);
+        divider.classList.toggle('will-collapse', pendingCollapse);
+        if (!pendingCollapse) resize(raw);
+      };
     };
-    divider.onlostpointercapture = () => { divider.onpointermove = null; remember(); };
-    divider.ondblclick = () => { preference.width = initial; layout(); remember(); };
+    divider.onlostpointercapture = () => {
+      divider.onpointermove = null;
+      divider.classList.remove('will-collapse');
+      if (pendingCollapse) {
+        pendingCollapse = false;
+        preference.closed = true;
+        layout();
+      }
+      remember();
+    };
+    divider.ondblclick = () => { preference.width = initial; preference.closed = false; layout(); remember(); };
     divider.onkeydown = e => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
       e.preventDefault();
@@ -93,7 +164,7 @@ export function setupPanels() {
     dismiss.className = 'chipbtn close-panel';
     dismiss.textContent = 'Close ' + title;
     dismiss.onclick = () => { toggle.click(); toggle.focus(); };
-    node.prepend(dismiss);
+    node.prepend(collapseRow, dismiss);
   }
 
   function close() {

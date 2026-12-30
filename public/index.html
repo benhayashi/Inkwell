@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="pageview.css" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖋️</text></svg>" />
-  <link rel="stylesheet" href="workshop.css?v=digest3">
+  <link rel="stylesheet" href="workshop.css?v=digest4">
 </head>
 <body>
 <a href="#canvas" class="skip-link visually-hidden">Skip to workspace</a>
@@ -335,7 +335,13 @@
         <!-- BIBLE -->
         <section class="view" id="view-bible" hidden>
           <div class="pane narrow">
-            <div class="pane-head"><div><h1>Story bible</h1><div class="submeta">The single source of truth. Every generation is checked against this.</div></div></div>
+            <div class="pane-head">
+              <div><h1>Story bible</h1><div class="submeta">The single source of truth. Every generation is checked against this.</div></div>
+              <div class="head-actions">
+                <span class="submeta bible-budget-pill" id="bibleBudgetReadout"></span>
+                <button type="button" class="btn primary sm" id="saveBibleTopBtn">Save bible</button>
+              </div>
+            </div>
             <section class="card" id="memoryInbox">
               <div class="bible-head"><h3>Memory updates</h3><button class="btn ghost sm" id="memorySyncNow">Rescan all</button></div>
               <label class="setcheck"><input id="memoryAuto" type="checkbox"> Scan changed chapters automatically using the review model</label>
@@ -383,8 +389,24 @@
               <div class="bible-head">
                 <div>
                   <h3>AI Story Bible assistant</h3>
-                  <p class="submeta">Enrich canon from imported chapters or Story Memory, or give instructions to update entries — previewed before anything changes.</p>
+                  <p class="submeta">Keep canon compact and low-context. Tune extraction strictness and temperature, or cull and combine redundant cards — previewed before anything changes.</p>
                 </div>
+              </div>
+              <div class="bible-controls-grid">
+                <label>Adherence
+                  <select id="bibleAdherence">
+                    <option value="strict" selected>Strict &amp; minimal (low context)</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="detailed">Detailed</option>
+                  </select>
+                </label>
+                <label>Temperature
+                  <span class="range-inline">
+                    <input type="range" id="bibleTemp" min="0" max="0.6" step="0.05" value="0.1" />
+                    <output id="bibleTempOut">0.10</output>
+                  </span>
+                </label>
+                <label class="setcheck"><input type="checkbox" id="bibleExistingOnly" /> Only update existing cards during extraction (prevent minor cameo cards)</label>
               </div>
               <div class="backup-buttons">
                 <button type="button" class="btn gold-ghost sm" id="bibleExtractChapters">✦ Enrich from chapters</button>
@@ -392,6 +414,28 @@
                 <select id="bibleExtractScope" class="inline-scope-select" aria-label="Chapter scope for card extraction"></select>
                 <button type="button" class="btn gold-ghost sm" id="bibleExtractRichCards">✦ Extract rich cards &amp; relationships</button>
                 <button type="button" class="btn ghost sm" id="bibleAiStop" hidden>Stop</button>
+              </div>
+              <div class="backup-buttons bible-cull-bar">
+                <select id="bibleCullScope" class="inline-scope-select" aria-label="Cleanup scope">
+                  <option value="all">All Bible cards</option>
+                  <option value="characters">Characters only</option>
+                  <option value="locations">Locations only</option>
+                  <option value="themeLinks">Themes &amp; context links only</option>
+                </select>
+                <button type="button" class="btn gold-ghost sm" id="bibleCullRun">✦ AI cull, condense &amp; merge</button>
+                <button type="button" class="btn ghost sm" id="bibleCullUndo" hidden>Undo cleanup</button>
+              </div>
+              <div id="bibleCullPreview" class="bible-ai-preview" hidden>
+                <p id="bibleCullSummary" class="plan-strategy"></p>
+                <div class="backup-buttons" style="margin-bottom:8px">
+                  <button type="button" class="btn ghost sm" id="bibleCullSelectAll">Select all</button>
+                  <button type="button" class="btn ghost sm" id="bibleCullSafeOnly">Condense &amp; merges only</button>
+                </div>
+                <div id="bibleCullList" class="bible-diff-list"></div>
+                <div class="backup-buttons">
+                  <button type="button" class="btn primary sm" id="bibleCullApply">Apply cleanup to Story Bible</button>
+                  <button type="button" class="btn ghost sm" id="bibleCullDiscard">Discard</button>
+                </div>
               </div>
               <label>Ask AI to edit or expand the Story Bible
                 <textarea id="bibleAiPrompt" rows="2" maxlength="2000" placeholder="e.g. Add Mara's brother Iven from Chapter 3, clean up duplicate locations, and tighten the tone guide…"></textarea>
@@ -428,16 +472,37 @@
               <svg id="storyGraphSvg" class="story-graph-svg" viewBox="0 0 920 480" role="img" aria-label="Story relationship and theme graph"></svg>
               <div id="graphSelectionInfo" class="graph-selection-info" hidden></div>
             </section>
+            <div class="bible-filter-bar">
+              <input id="bibleCardFilter" class="instruction" type="search" placeholder="Filter characters, locations, themes…" aria-label="Filter Story Bible cards" />
+            </div>
             <section class="bible-section" id="bible-characters">
-              <div class="bible-head"><h3>Characters</h3><button class="iconbtn sm" data-add="characters">＋</button></div>
+              <div class="bible-head">
+                <div class="bible-sec-title"><h3>Characters</h3><span class="lens-tag" id="charCountBadge">0</span></div>
+                <div class="bible-sec-actions">
+                  <button type="button" class="chipbtn" data-toggle-all="charList" aria-expanded="false">Expand all</button>
+                  <button type="button" class="iconbtn sm" data-add="characters" title="Add character">＋</button>
+                </div>
+              </div>
               <div id="charList" class="entrylist"></div>
             </section>
             <section class="bible-section" id="bible-locations">
-              <div class="bible-head"><h3>Locations</h3><button class="iconbtn sm" data-add="locations">＋</button></div>
+              <div class="bible-head">
+                <div class="bible-sec-title"><h3>Locations</h3><span class="lens-tag" id="locCountBadge">0</span></div>
+                <div class="bible-sec-actions">
+                  <button type="button" class="chipbtn" data-toggle-all="locList" aria-expanded="false">Expand all</button>
+                  <button type="button" class="iconbtn sm" data-add="locations" title="Add location">＋</button>
+                </div>
+              </div>
               <div id="locList" class="entrylist"></div>
             </section>
             <section class="bible-section" id="bible-theme-links">
-              <div class="bible-head"><h3>Theme links &amp; custom context cards</h3><button class="iconbtn sm" data-add="themeLinks">＋</button></div>
+              <div class="bible-head">
+                <div class="bible-sec-title"><h3>Theme links &amp; custom context cards</h3><span class="lens-tag" id="themeLinkCountBadge">0</span></div>
+                <div class="bible-sec-actions">
+                  <button type="button" class="chipbtn" data-toggle-all="themeLinkList" aria-expanded="false">Expand all</button>
+                  <button type="button" class="iconbtn sm" data-add="themeLinks" title="Add theme or context card">＋</button>
+                </div>
+              </div>
               <p class="submeta">Link themes, motifs, factions, artifacts, subplots, world rules, or any custom category directly to characters, locations, and chapters.</p>
               <div id="themeLinkList" class="entrylist"></div>
             </section>
@@ -1082,6 +1147,6 @@
 </dialog>
 
 <script src="vendor/jszip.min.js"></script>
-<script type="module" src="app.js?v=digest3"></script>
+<script type="module" src="app.js?v=digest4"></script>
 </body>
 </html>

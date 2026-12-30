@@ -155,6 +155,12 @@ Open WebUI chat exports in JSON are supported as manuscript input. Select one co
   network (see *Reading & writing from your phone* below).
 - **Everything is a file** — each book is a folder of Markdown + JSON on disk.
   Portable, backup-able, git-able.
+- **Lean Story Bible & collapsible workspace** — tune Story Bible extraction strictness
+  (**Strict & minimal**, **Balanced**, **Detailed**), extraction temperature, and
+  existing-cards-only mode to keep context budgets small. Run **AI cull, condense & merge**
+  across Characters, Locations, and Theme Links with live token-savings previews and undo,
+  collapse/expand any Bible card or section, and collapse or resize the left/right workspace
+  frames.
 
 ## Local writing studio
 

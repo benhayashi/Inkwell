@@ -1,6 +1,6 @@
 import { setupScenes } from './scene-editor.js';
 import { setupMemory } from './memory-sync.js';
-import { proposal, identifyCards, matchesName } from './canon.js';
+import { proposal, identifyCards, matchesName, applyBibleCullPlan, identity } from './canon.js';
 import { setupCardControls } from './bible-merge.js';
 import { setupPanels } from './panels.js';
 import { mergeOutlineFacts } from './outline-facts.js';
@@ -1052,6 +1052,8 @@ async function openBook(id) {
     setActivity(null);
   }
   state.book = await api('/books/' + id);
+  openBibleCards.clear();
+  seededBibleSections.clear();
   persistedBible.set(state.book, structuredClone(state.book.bible));
   for (const ch of chapters()) lastChapterSource.set(ch,ch.content);
   $('factPreview').hidden = true; $('factStatus').textContent = '';
@@ -3540,8 +3542,29 @@ function renderStoryGraph() {
 }
 
 let cardTools, memorySync;
+const openBibleCards = new Set();
+const seededBibleSections = new Set();
+
+function syncSectionToggleButton(listId) {
+  const btn = document.querySelector(`[data-toggle-all="${listId}"]`);
+  if (!btn) return;
+  const items = els(`#${listId} .entry-details`);
+  const allOpen = items.length > 0 && items.every((d) => d.open);
+  btn.setAttribute('aria-expanded', String(allOpen));
+  btn.textContent = allOpen ? 'Collapse all' : 'Expand all';
+}
+
 function renderBible() {
   const b = identifyCards(state.book.bible);
+  const ctrl = b.aiControls || {};
+  if ($('bibleAdherence')) $('bibleAdherence').value = ['strict', 'balanced', 'detailed'].includes(ctrl.adherence) ? ctrl.adherence : 'strict';
+  if ($('bibleTemp')) {
+    const t = Number.isFinite(+ctrl.temperature) ? +ctrl.temperature : 0.1;
+    $('bibleTemp').value = t;
+    if ($('bibleTempOut')) $('bibleTempOut').textContent = t.toFixed(2);
+  }
+  if ($('bibleExistingOnly')) $('bibleExistingOnly').checked = !!ctrl.existingOnly;
+
   populateBibleChapterPickers();
   renderEntries('charList', b.characters || [], 'character');
   renderEntries('locList', b.locations || [], 'location');
@@ -3559,14 +3582,29 @@ function renderBible() {
   for (const [list, group] of [['charList','characters'],['locList','locations'],['themeLinkList','themeLinks']]) {
     for (const entry of els('#'+list+' .entry')) {
       const card = b[group][+entry.dataset.i];
+      const foot = entry.querySelector('.entry-foot') || entry.querySelector('.entry-body') || entry;
       const manage = document.createElement('button');
+      manage.type = 'button';
       manage.className = 'chipbtn card-manage';
       manage.textContent = (card.locked ? 'Locked' : card.locks?.length ? card.locks.length + ' protected' : 'Merge / lock') +
         (card.aliases?.length ? ' · '+card.aliases.join(', ') : '');
       manage.onclick = () => { state.book.bible = collectBible(); cardTools.select(group,+entry.dataset.i); };
-      entry.append(manage);
+      foot.append(manage);
     }
+    syncSectionToggleButton(list);
   }
+  if ($('charCountBadge')) $('charCountBadge').textContent = `${(b.characters || []).length}`;
+  if ($('locCountBadge')) $('locCountBadge').textContent = `${(b.locations || []).length}`;
+  if ($('themeLinkCountBadge')) $('themeLinkCountBadge').textContent = `${(b.themeLinks || []).length}`;
+  if ($('bibleBudgetReadout')) {
+    const est = estimatedTokens(JSON.stringify({
+      characters: b.characters || [], locations: b.locations || [],
+      themeLinks: b.themeLinks || [], themes: b.themes || [],
+      timeline: b.timeline || [], tone: b.tone || '', styleGuide: b.styleGuide || '',
+    }));
+    $('bibleBudgetReadout').textContent = `~${nf(est)} tokens in Bible`;
+  }
+  applyBibleCardFilter();
   renderStoryGraph();
   applyKindChrome();
 
@@ -3577,6 +3615,20 @@ function renderBible() {
     : folded >= written
       ? `Up to date — all ${written} written ${written === 1 ? u : us} are in here.`
       : `${written - folded} written ${written - folded === 1 ? u : us} not folded in yet.`;
+}
+
+function applyBibleCardFilter() {
+  const q = ($('bibleCardFilter')?.value || '').trim().toLowerCase();
+  for (const entry of els('#charList .entry, #locList .entry, #themeLinkList .entry')) {
+    if (!q) { entry.hidden = false; continue; }
+    const hay = [
+      entry.querySelector('.entry-title')?.textContent,
+      entry.querySelector('.entry-badges')?.textContent,
+      entry.querySelector('.entry-snippet')?.textContent,
+      ...els('input, textarea, select', entry).map((el) => el.value),
+    ].join(' ').toLowerCase();
+    entry.hidden = !hay.includes(q);
+  }
 }
 
 function renderRelRowHtml(rel, listKind, relIdx, presetList) {
@@ -3594,58 +3646,93 @@ function renderRelRowHtml(rel, listKind, relIdx, presetList) {
 function renderEntries(id, arr, kind) {
   const look = kind === 'character' && isPicture();
   const chOpts = chapters().map((c, ci) => `<option value="${esc(c.id)}">${ci + 1}. ${esc(c.title || 'Untitled')}</option>`).join('');
+  if (!seededBibleSections.has(id)) {
+    seededBibleSections.add(id);
+    if (arr.length <= 4) arr.forEach((item) => { if (item?.id) openBibleCards.add(item.id); });
+  }
   $(id).innerHTML = arr.map((e, i) => {
+    const cardId = e.id || `${kind}:${i}`;
+    const isOpen = openBibleCards.has(cardId) || !String(e.name || '').trim();
     const rels = kind === 'character' ? (e.relationships || []) : (e.links || []);
     const relKind = kind === 'character' ? 'char' : 'loc';
     const presets = kind === 'character' ? RELATIONSHIP_TYPES : ['connects to', 'inside', 'near', 'owned by', 'leads to', 'opposite'];
     const chStates = e.chapterStates || {};
     const stateCount = Object.keys(chStates).length;
+    const lockBadge = e.locked ? '<span class="lens-tag">locked</span>' : e.locks?.length ? `<span class="lens-tag">${e.locks.length} locked</span>` : '';
     if (kind === 'character') {
-      return `<div class="entry" data-kind="character" data-i="${i}">
-        <button type="button" class="iconbtn sm remove" data-rm title="Remove character">✕</button>
-        <div class="row2"><input class="ename" data-f="name" placeholder="Name" value="${esc(e.name)}"/><input data-f="role" placeholder="Role" value="${esc(e.role || '')}"/></div>
-        <div class="row2 tight"><input data-f="age" placeholder="Age (e.g. 28)" value="${esc(e.age || '')}"/><input data-f="birthYear" placeholder="Birth year / timeline marker" value="${esc(e.birthYear || '')}"/></div>
-        <textarea data-f="description" rows="2" placeholder="Description &amp; background">${esc(e.description || '')}</textarea>
-        <details class="card-details">
-          <summary>Body, mental profile, relationships &amp; chapter timeline${stateCount ? ` (${stateCount} ch)` : ''}</summary>
-          <label class="card-sublabel">Body features</label>
-          <textarea data-f="body" rows="2" placeholder="Build, scars, eyes, voice, mannerisms…">${esc(e.body || '')}</textarea>
-          <label class="card-sublabel">Mental features</label>
-          <textarea data-f="mental" rows="2" placeholder="Temperament, fears, strengths, blind spots…">${esc(e.mental || '')}</textarea>
-          <label class="card-sublabel">Character arc</label>
-          <textarea data-f="arc" rows="1" placeholder="How they change across the story">${esc(e.arc || '')}</textarea>
-          ${look ? `<label class="card-sublabel">Visual look (picture book)</label><textarea class="looks" data-f="look" rows="2" placeholder="How they always look — species, size, hair, and one unmistakable item">${esc(e.look || '')}</textarea>` : ''}
-          <label class="card-sublabel">Relationships (mom, kid, friend, love, rival…)</label>
-          <div class="rel-list" data-rel-container="relationships">${rels.map((r, ri) => renderRelRowHtml(r, relKind, ri, presets)).join('')}</div>
-          <button type="button" class="btn ghost sm" data-rel-add="relationships">＋ Add relationship</button>
-          ${chapters().length ? `<div class="chapter-delta-box" data-delta-box>
-            <label class="card-sublabel">Per-chapter changes</label>
-            <select data-delta-ch><option value="">Select chapter to edit state…</option>${chOpts}</select>
-            <div data-delta-fields></div>
-          </div>` : ''}
+      const metaBadge = [e.role, e.age ? `age ${e.age}` : ''].filter(Boolean).join(' · ');
+      const snippet = String(e.description || '').trim().replace(/\s+/g, ' ').slice(0, 72);
+      return `<div class="entry" data-kind="character" data-i="${i}" data-card-id="${esc(cardId)}">
+        <details class="entry-details" ${isOpen ? 'open' : ''}>
+          <summary class="entry-summary">
+            <span class="entry-title">${esc(e.name || 'Unnamed character')}</span>
+            <span class="entry-badges">${metaBadge ? `<span class="lens-tag">${esc(metaBadge)}</span>` : ''}${lockBadge}</span>
+            <span class="entry-snippet">${esc(snippet)}</span>
+            <button type="button" class="iconbtn sm entry-rm" data-rm title="Remove character" aria-label="Remove ${esc(e.name || 'character')}">✕</button>
+          </summary>
+          <div class="entry-body">
+            <div class="row2"><input class="ename" data-f="name" placeholder="Name" value="${esc(e.name)}"/><input data-f="role" placeholder="Role" value="${esc(e.role || '')}"/></div>
+            <div class="row2 tight"><input data-f="age" placeholder="Age (e.g. 28)" value="${esc(e.age || '')}"/><input data-f="birthYear" placeholder="Birth year / timeline marker" value="${esc(e.birthYear || '')}"/></div>
+            <textarea data-f="description" rows="2" placeholder="Description &amp; background">${esc(e.description || '')}</textarea>
+            <details class="card-details">
+              <summary>Body, mental profile, relationships &amp; chapter timeline${stateCount ? ` (${stateCount} ch)` : ''}</summary>
+              <label class="card-sublabel">Body features</label>
+              <textarea data-f="body" rows="2" placeholder="Build, scars, eyes, voice, mannerisms…">${esc(e.body || '')}</textarea>
+              <label class="card-sublabel">Mental features</label>
+              <textarea data-f="mental" rows="2" placeholder="Temperament, fears, strengths, blind spots…">${esc(e.mental || '')}</textarea>
+              <label class="card-sublabel">Character arc</label>
+              <textarea data-f="arc" rows="1" placeholder="How they change across the story">${esc(e.arc || '')}</textarea>
+              ${look ? `<label class="card-sublabel">Visual look (picture book)</label><textarea class="looks" data-f="look" rows="2" placeholder="How they always look — species, size, hair, and one unmistakable item">${esc(e.look || '')}</textarea>` : ''}
+              <label class="card-sublabel">Relationships (mom, kid, friend, love, rival…)</label>
+              <div class="rel-list" data-rel-container="relationships">${rels.map((r, ri) => renderRelRowHtml(r, relKind, ri, presets)).join('')}</div>
+              <button type="button" class="btn ghost sm" data-rel-add="relationships">＋ Add relationship</button>
+              ${chapters().length ? `<div class="chapter-delta-box" data-delta-box>
+                <label class="card-sublabel">Per-chapter changes</label>
+                <select data-delta-ch><option value="">Select chapter to edit state…</option>${chOpts}</select>
+                <div data-delta-fields></div>
+              </div>` : ''}
+            </details>
+            <div class="entry-foot">
+              <button type="button" class="chipbtn" data-card-condense title="Shorten description with AI">✦ Condense</button>
+            </div>
+          </div>
         </details>
       </div>`;
     }
-    return `<div class="entry" data-kind="location" data-i="${i}">
-      <button type="button" class="iconbtn sm remove" data-rm title="Remove location">✕</button>
-      <div class="row2"><input class="ename" data-f="name" placeholder="Name" value="${esc(e.name)}"/><input data-f="type" placeholder="Type / region (e.g. Harbor, Manor)" value="${esc(e.type || '')}"/></div>
-      <textarea data-f="description" rows="2" placeholder="Description">${esc(e.description || '')}</textarea>
-      <details class="card-details">
-        <summary>Sensory features, history, rules, links &amp; chapter status${stateCount ? ` (${stateCount} ch)` : ''}</summary>
-        <label class="card-sublabel">Physical &amp; sensory features</label>
-        <textarea data-f="features" rows="2" placeholder="Light, smells, architecture, acoustics…">${esc(e.features || '')}</textarea>
-        <label class="card-sublabel">History &amp; timeline</label>
-        <textarea data-f="history" rows="2" placeholder="Past events tied to this place…">${esc(e.history || '')}</textarea>
-        <label class="card-sublabel">Rules &amp; hazards</label>
-        <textarea data-f="rules" rows="1" placeholder="Access limits, laws, dangers, atmosphere…">${esc(e.rules || '')}</textarea>
-        <label class="card-sublabel">Linked places &amp; entities</label>
-        <div class="rel-list" data-rel-container="links">${rels.map((r, ri) => renderRelRowHtml(r, relKind, ri, presets)).join('')}</div>
-        <button type="button" class="btn ghost sm" data-rel-add="links">＋ Add link</button>
-        ${chapters().length ? `<div class="chapter-delta-box" data-delta-box>
-          <label class="card-sublabel">Per-chapter status</label>
-          <select data-delta-ch><option value="">Select chapter to edit status…</option>${chOpts}</select>
-          <div data-delta-fields></div>
-        </div>` : ''}
+    const locMeta = e.type ? `<span class="lens-tag">${esc(e.type)}</span>` : '';
+    const locSnippet = String(e.description || '').trim().replace(/\s+/g, ' ').slice(0, 72);
+    return `<div class="entry" data-kind="location" data-i="${i}" data-card-id="${esc(cardId)}">
+      <details class="entry-details" ${isOpen ? 'open' : ''}>
+        <summary class="entry-summary">
+          <span class="entry-title">${esc(e.name || 'Unnamed location')}</span>
+          <span class="entry-badges">${locMeta}${lockBadge}</span>
+          <span class="entry-snippet">${esc(locSnippet)}</span>
+          <button type="button" class="iconbtn sm entry-rm" data-rm title="Remove location" aria-label="Remove ${esc(e.name || 'location')}">✕</button>
+        </summary>
+        <div class="entry-body">
+          <div class="row2"><input class="ename" data-f="name" placeholder="Name" value="${esc(e.name)}"/><input data-f="type" placeholder="Type / region (e.g. Harbor, Manor)" value="${esc(e.type || '')}"/></div>
+          <textarea data-f="description" rows="2" placeholder="Description">${esc(e.description || '')}</textarea>
+          <details class="card-details">
+            <summary>Sensory features, history, rules, links &amp; chapter status${stateCount ? ` (${stateCount} ch)` : ''}</summary>
+            <label class="card-sublabel">Physical &amp; sensory features</label>
+            <textarea data-f="features" rows="2" placeholder="Light, smells, architecture, acoustics…">${esc(e.features || '')}</textarea>
+            <label class="card-sublabel">History &amp; timeline</label>
+            <textarea data-f="history" rows="2" placeholder="Past events tied to this place…">${esc(e.history || '')}</textarea>
+            <label class="card-sublabel">Rules &amp; hazards</label>
+            <textarea data-f="rules" rows="1" placeholder="Access limits, laws, dangers, atmosphere…">${esc(e.rules || '')}</textarea>
+            <label class="card-sublabel">Linked places &amp; entities</label>
+            <div class="rel-list" data-rel-container="links">${rels.map((r, ri) => renderRelRowHtml(r, relKind, ri, presets)).join('')}</div>
+            <button type="button" class="btn ghost sm" data-rel-add="links">＋ Add link</button>
+            ${chapters().length ? `<div class="chapter-delta-box" data-delta-box>
+              <label class="card-sublabel">Per-chapter status</label>
+              <select data-delta-ch><option value="">Select chapter to edit status…</option>${chOpts}</select>
+              <div data-delta-fields></div>
+            </div>` : ''}
+          </details>
+          <div class="entry-foot">
+            <button type="button" class="chipbtn" data-card-condense title="Shorten description with AI">✦ Condense</button>
+          </div>
+        </div>
       </details>
     </div>`;
   }).join('');
@@ -3654,22 +3741,43 @@ function renderEntries(id, arr, kind) {
 function renderThemeLinks(arr) {
   const box = $('themeLinkList');
   if (!box) return;
+  if (!seededBibleSections.has('themeLinkList')) {
+    seededBibleSections.add('themeLinkList');
+    if (arr.length <= 4) arr.forEach((item) => { if (item?.id) openBibleCards.add(item.id); });
+  }
   const catOpts = CARD_CATEGORIES.map((c) => `<option value="${esc(c)}">`).join('');
   box.innerHTML = arr.map((t, i) => {
+    const cardId = t.id || `theme:${i}`;
+    const isOpen = openBibleCards.has(cardId) || !String(t.name || '').trim();
     const colorOpts = CARD_COLORS.map((col) => `<option value="${col}" ${t.color === col ? 'selected' : ''}>${col}</option>`).join('');
-    return `<div class="entry" data-kind="themeLink" data-i="${i}">
-      <button type="button" class="iconbtn sm remove" data-rm title="Remove card">✕</button>
-      <div class="row2">
-        <input class="ename" data-f="name" placeholder="Name (e.g. Memory vs. Truth)" value="${esc(t.name || '')}" />
-        <input list="theme-cats-list" data-f="category" placeholder="Category (customizable)" value="${esc(t.category || 'Theme')}" />
-      </div>
-      <div class="row2 tight">
-        <input data-f="motif" placeholder="Recurring motif or image" value="${esc(t.motif || '')}" />
-        <select data-f="color" aria-label="Color">${colorOpts}</select>
-      </div>
-      <textarea data-f="statement" rows="2" placeholder="Core meaning, rule, or dramatic question…">${esc(t.statement || '')}</textarea>
-      <input data-f="linkedEntities" placeholder="Linked characters/locations (comma-separated)" value="${esc((t.linkedEntities || []).join(', '))}" />
-      ${i === 0 ? `<datalist id="theme-cats-list">${catOpts}</datalist>` : ''}
+    const snippet = String(t.statement || t.motif || '').trim().replace(/\s+/g, ' ').slice(0, 72);
+    const lockBadge = t.locked ? '<span class="lens-tag">locked</span>' : t.locks?.length ? `<span class="lens-tag">${t.locks.length} locked</span>` : '';
+    return `<div class="entry" data-kind="themeLink" data-i="${i}" data-card-id="${esc(cardId)}">
+      <details class="entry-details" ${isOpen ? 'open' : ''}>
+        <summary class="entry-summary">
+          <span class="theme-color-dot color-${esc(t.color || 'gold')}"></span>
+          <span class="entry-title">${esc(t.name || 'Untitled theme / link')}</span>
+          <span class="entry-badges"><span class="lens-tag">${esc(t.category || 'Theme')}</span>${lockBadge}</span>
+          <span class="entry-snippet">${esc(snippet)}</span>
+          <button type="button" class="iconbtn sm entry-rm" data-rm title="Remove card" aria-label="Remove ${esc(t.name || 'theme card')}">✕</button>
+        </summary>
+        <div class="entry-body">
+          <div class="row2">
+            <input class="ename" data-f="name" placeholder="Name (e.g. Memory vs. Truth)" value="${esc(t.name || '')}" />
+            <input list="theme-cats-list" data-f="category" placeholder="Category (customizable)" value="${esc(t.category || 'Theme')}" />
+          </div>
+          <div class="row2 tight">
+            <input data-f="motif" placeholder="Recurring motif or image" value="${esc(t.motif || '')}" />
+            <select data-f="color" aria-label="Color">${colorOpts}</select>
+          </div>
+          <textarea data-f="statement" rows="2" placeholder="Core meaning, rule, or dramatic question…">${esc(t.statement || '')}</textarea>
+          <input data-f="linkedEntities" placeholder="Linked characters/locations (comma-separated)" value="${esc((t.linkedEntities || []).join(', '))}" />
+          ${i === 0 ? `<datalist id="theme-cats-list">${catOpts}</datalist>` : ''}
+          <div class="entry-foot">
+            <button type="button" class="chipbtn" data-card-condense title="Shorten statement with AI">✦ Condense</button>
+          </div>
+        </div>
+      </details>
     </div>`;
   }).join('');
 }
@@ -3704,7 +3812,8 @@ function collectBible() {
     const i = +entryEl.dataset.i;
     const prev = existingArr[i] || {};
     const o = { ...prev };
-    els(':scope > [data-f], :scope > .row2 [data-f], :scope > .card-details > [data-f]', entryEl).forEach((f) => {
+    const body = entryEl.querySelector('.entry-body') || entryEl;
+    els(':scope > [data-f], :scope > .row2 [data-f], :scope > .card-details > [data-f]', body).forEach((f) => {
       o[f.dataset.f] = f.value;
     });
     const relKey = kind === 'character' ? 'relationships' : 'links';
@@ -3743,7 +3852,8 @@ function collectBible() {
     const i = +entryEl.dataset.i;
     const prev = existingArr[i] || {};
     const o = { ...prev };
-    els('[data-f]', entryEl).forEach((f) => {
+    const body = entryEl.querySelector('.entry-body') || entryEl;
+    els('[data-f]', body).forEach((f) => {
       if (f.dataset.f === 'linkedEntities') {
         o.linkedEntities = f.value.split(',').map((s) => s.trim()).filter(Boolean);
       } else {
@@ -3755,6 +3865,11 @@ function collectBible() {
 
   return {
     ...state.book.bible,
+    aiControls: {
+      adherence: $('bibleAdherence')?.value || state.book.bible?.aiControls?.adherence || 'strict',
+      temperature: Number($('bibleTemp')?.value ?? state.book.bible?.aiControls?.temperature ?? 0.1),
+      existingOnly: !!$('bibleExistingOnly')?.checked,
+    },
     characters: grabEntries('charList', state.book.bible.characters || [], 'character'),
     locations: grabEntries('locList', state.book.bible.locations || [], 'location'),
     themeLinks: grabThemeLinks(state.book.bible.themeLinks || []),
@@ -3844,12 +3959,32 @@ function wireBibleAi() {
   const extractBtn = $('bibleExtractChapters');
   const syncMemBtn = $('bibleSyncMemory');
   const richBtn = $('bibleExtractRichCards');
+  const cullBtn = $('bibleCullRun');
+  const cullUndoBtn = $('bibleCullUndo');
+  const cullPreview = $('bibleCullPreview');
+  const cullSummary = $('bibleCullSummary');
+  const cullList = $('bibleCullList');
   let pending = null;
+  let cullPending = null;
+  let cullUndo = null;
   let ctl = null;
+
+  const getControls = () => ({
+    adherence: $('bibleAdherence')?.value || 'strict',
+    temperature: Number($('bibleTemp')?.value ?? 0.1),
+    existingOnly: !!$('bibleExistingOnly')?.checked,
+  });
+
+  if ($('bibleTemp')) {
+    $('bibleTemp').oninput = () => {
+      if ($('bibleTempOut')) $('bibleTempOut').textContent = (+$('bibleTemp').value).toFixed(2);
+    };
+  }
 
   const setBusy = (busy, label = '') => {
     runBtn.disabled = extractBtn.disabled = syncMemBtn.disabled = busy;
     if (richBtn) richBtn.disabled = busy;
+    if (cullBtn) cullBtn.disabled = busy;
     stopBtn.hidden = !busy;
     if (busy && label) {
       status.textContent = label;
@@ -3882,6 +4017,183 @@ function wireBibleAi() {
     preview.hidden = false;
   };
 
+  const updateCullSummary = () => {
+    if (!cullPending) return;
+    const { beforeBible, plan } = cullPending;
+    const beforeTok = estimatedTokens(JSON.stringify(beforeBible));
+    const { bible: simulated } = applyBibleCullPlan(beforeBible, plan);
+    const afterTok = estimatedTokens(JSON.stringify(simulated));
+    const saved = Math.max(0, beforeTok - afterTok);
+    const selectedCount = (plan.merges || []).filter((m) => m.selected !== false).length
+      + (plan.culls || []).filter((c) => c.selected !== false).length
+      + (plan.condenses || []).filter((c) => c.selected !== false).length
+      + (plan.applyThemes && plan.themes?.length ? 1 : 0);
+    cullSummary.textContent = `${plan.summary} · ${selectedCount} selected · Est. ${nf(beforeTok)} → ${nf(afterTok)} tokens (${saved ? '-' + nf(saved) + ' saved' : 'no token reduction'})`;
+    $('bibleCullApply').disabled = !selectedCount;
+  };
+
+  const renderCullPreview = (plan, beforeBible) => {
+    cullPending = {
+      book: state.book,
+      beforeBible,
+      beforeJson: JSON.stringify(beforeBible),
+      plan: { ...plan, applyThemes: Array.isArray(plan.themes) && plan.themes.length > 0 },
+    };
+    cullList.replaceChildren();
+    const cardName = (group, id) => (beforeBible[group] || []).find((c) => c.id === id)?.name || id;
+    const addRow = (badge, title, detail, checked, onToggle) => {
+      const row = document.createElement('label');
+      row.className = 'canon-choice cull-diff-card';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !!checked;
+      cb.onchange = () => { onToggle(cb.checked); updateCullSummary(); };
+      const body = document.createElement('span');
+      const strong = document.createElement('b');
+      strong.textContent = `[${badge}] ${title}`;
+      body.append(strong, document.createTextNode(detail ? `\n${detail}` : ''));
+      row.append(cb, body);
+      cullList.append(row);
+    };
+
+    for (const m of cullPending.plan.merges || []) {
+      const keepName = cardName(m.group, m.keepId);
+      const dropNames = (m.removeIds || []).map((id) => cardName(m.group, id)).join(', ');
+      const detail = `${dropNames} → ${m.mergedName || keepName}${m.mergedDescription ? `\n${m.mergedDescription}` : ''}${m.reason ? `\nReason: ${m.reason}` : ''}`;
+      addRow('MERGE', `${m.group}: ${keepName}`, detail, m.selected !== false, (v) => { m.selected = v; });
+    }
+    for (const c of cullPending.plan.condenses || []) {
+      const prev = (beforeBible[c.group] || []).find((x) => x.id === c.id) || {};
+      const changes = Object.entries(c)
+        .filter(([k, v]) => !['group', 'id', 'name', 'reason', 'selected'].includes(k) && v)
+        .map(([k, v]) => `${k}: ${String(prev[k] || '').slice(0, 80)} → ${v}`)
+        .join('\n');
+      addRow('CONDENSE', `${c.group}: ${c.name || cardName(c.group, c.id)}`, `${changes}${c.reason ? `\nReason: ${c.reason}` : ''}`, c.selected !== false, (v) => { c.selected = v; });
+    }
+    for (const c of cullPending.plan.culls || []) {
+      addRow('CULL', `${c.group}: ${c.name || cardName(c.group, c.id)}`, c.reason || 'Remove low-value or redundant card', c.selected !== false, (v) => { c.selected = v; });
+    }
+    if (cullPending.plan.themes?.length) {
+      addRow('THEMES', `Compact themes (${cullPending.plan.themes.length})`, `${(beforeBible.themes || []).join(', ')} → ${cullPending.plan.themes.join(', ')}`, cullPending.plan.applyThemes, (v) => { cullPending.plan.applyThemes = v; });
+    }
+    if (!cullList.children.length) {
+      cullList.textContent = 'Your Story Bible already looks lean — no merges, culls, or condenses suggested.';
+    }
+    updateCullSummary();
+    cullPreview.hidden = false;
+  };
+
+  if ($('bibleCullSelectAll')) {
+    $('bibleCullSelectAll').onclick = () => {
+      if (!cullPending) return;
+      for (const m of cullPending.plan.merges || []) m.selected = true;
+      for (const c of cullPending.plan.condenses || []) c.selected = true;
+      for (const c of cullPending.plan.culls || []) c.selected = true;
+      cullPending.plan.applyThemes = !!(cullPending.plan.themes?.length);
+      els('input[type="checkbox"]', cullList).forEach((cb) => { cb.checked = true; });
+      updateCullSummary();
+    };
+  }
+  if ($('bibleCullSafeOnly')) {
+    $('bibleCullSafeOnly').onclick = () => {
+      if (!cullPending) return;
+      for (const m of cullPending.plan.merges || []) m.selected = true;
+      for (const c of cullPending.plan.condenses || []) c.selected = true;
+      for (const c of cullPending.plan.culls || []) c.selected = false;
+      cullPending.plan.applyThemes = !!(cullPending.plan.themes?.length);
+      els('input[type="checkbox"]', cullList).forEach((cb, idx) => {
+        const isCull = cb.parentElement?.textContent?.startsWith('[CULL]');
+        cb.checked = !isCull;
+      });
+      updateCullSummary();
+    };
+  }
+  if ($('bibleCullDiscard')) {
+    $('bibleCullDiscard').onclick = () => { cullPending = null; cullPreview.hidden = true; status.textContent = 'Discarded cleanup preview.'; };
+  }
+  if ($('bibleCullApply')) {
+    $('bibleCullApply').onclick = async () => {
+      if (!cullPending || cullPending.book !== state.book) { cullPreview.hidden = true; return; }
+      const current = identifyCards(collectBible());
+      if (cullPending.beforeJson !== JSON.stringify(current)) {
+        return toast('The Bible changed since preview. Run cleanup again.', 'err');
+      }
+      const { bible: next, stats } = applyBibleCullPlan(current, cullPending.plan);
+      try {
+        await persistBible(cullPending.book, next, true);
+      } catch (error) {
+        status.textContent = error.message;
+        return;
+      }
+      if (state.book !== cullPending.book) return;
+      cullUndo = { book: cullPending.book, before: current, after: next };
+      if (cullUndoBtn) cullUndoBtn.hidden = false;
+      cullPending = null;
+      cullPreview.hidden = true;
+      renderBible();
+      renderQuote();
+      renderContext();
+      const summaryMsg = `Bible cleaned: ${stats.merged} merged, ${stats.condensed} condensed, ${stats.culled} removed.`;
+      status.textContent = summaryMsg;
+      toast(summaryMsg, 'ok');
+    };
+  }
+  if (cullUndoBtn) {
+    cullUndoBtn.onclick = async () => {
+      if (!cullUndo || cullUndo.book !== state.book) return;
+      try {
+        await persistBible(cullUndo.book, cullUndo.before, true);
+      } catch (error) {
+        return toast(error.message, 'err');
+      }
+      cullUndo = null;
+      cullUndoBtn.hidden = true;
+      renderBible();
+      renderQuote();
+      renderContext();
+      status.textContent = 'Cleanup undone.';
+      toast('Cleanup undone.', 'ok');
+    };
+  }
+  if (cullBtn) {
+    cullBtn.onclick = async () => {
+      const book = state.book;
+      if (!book) return;
+      const limits = budget(state.settings, 'review', state.model);
+      if (!limits.model) return toast('Choose a model first.', 'err');
+      const current = identifyCards(collectBible());
+      const scope = $('bibleCullScope')?.value || 'all';
+      const { adherence, temperature } = getControls();
+      const chapterMentions = {};
+      const chTexts = chapters().map((c) => `${c.title || ''}\n${c.content || ''}`.toLowerCase());
+      for (const group of ['characters', 'locations', 'themeLinks']) {
+        for (const card of current[group] || []) {
+          const needles = [card.name, ...(card.aliases || [])].map((s) => identity(s)).filter(Boolean);
+          if (!needles.length) continue;
+          chapterMentions[card.id] = chTexts.filter((txt) => needles.some((n) => txt.includes(n))).length;
+        }
+      }
+      ctl = new AbortController();
+      cullPreview.hidden = true;
+      setBusy(true, 'Analyzing Story Bible for merges, culls & condensing…');
+      try {
+        const res = await api('/bible/cull', {
+          method: 'POST',
+          signal: ctl.signal,
+          body: { model: limits.model, meta: book.meta, bible: current, scope, adherence, temperature, chapterMentions },
+        });
+        if (state.book !== book) return;
+        renderCullPreview(res, current);
+        status.textContent = 'Cleanup preview ready. Select changes and apply.';
+      } catch (e) {
+        status.textContent = ctl.signal.aborted ? 'Stopped.' : e.message;
+      } finally {
+        ctl = null;
+        setBusy(false);
+      }
+    };
+  }
+
   stopBtn.onclick = () => ctl?.abort();
   $('bibleAiDiscard').onclick = () => { pending = null; preview.hidden = true; status.textContent = 'Discarded proposed Bible updates.'; };
   $('bibleAiApply').onclick = async () => {
@@ -3907,6 +4219,7 @@ function wireBibleAi() {
     const book = state.book;
     if (!book) return;
     const current = identifyCards(collectBible());
+    const { adherence, temperature } = getControls();
     ctl = new AbortController();
     preview.hidden = true;
     setBusy(true, 'Updating Story Bible…');
@@ -3922,6 +4235,8 @@ function wireBibleAi() {
           instruction,
           outlineSummary,
           context: contextText || '',
+          adherence,
+          temperature,
         },
       });
       if (state.book !== book) return;
@@ -3961,6 +4276,7 @@ function wireBibleAi() {
     if (!limits.model) return toast('Choose a local Ollama model first.', 'err');
     const current = identifyCards(collectBible());
     const next = structuredClone(current);
+    const { adherence, temperature } = getControls();
     const targets = onlyChId ? chapters().filter(c => c.id === onlyChId) : chapters();
     ctl = new AbortController();
     preview.hidden = true;
@@ -3974,7 +4290,7 @@ function wireBibleAi() {
           const facts = await api('/review/outline-facts', {
             method: 'POST',
             signal: ctl.signal,
-            body: { model: limits.model, context: ch.title, passage: ch.content.slice(start, end) },
+            body: { model: limits.model, context: ch.title, passage: ch.content.slice(start, end), adherence, temperature, compact: adherence === 'strict' },
           });
           if (state.book !== book) return;
           addedCount += mergeOutlineFacts(next, facts, ch.title).length;
@@ -4002,6 +4318,7 @@ function wireBibleAi() {
     if (!limits.model) return toast('Choose a local Ollama model first.', 'err');
     const current = identifyCards(collectBible());
     let next = structuredClone(current);
+    const { adherence, temperature, existingOnly } = getControls();
     const scopeId = onlyChId || $('bibleExtractScope')?.value || '';
     const targets = scopeId ? chapters().filter((c) => c.id === scopeId) : chapters();
     ctl = new AbortController();
@@ -4022,10 +4339,13 @@ function wireBibleAi() {
               bible: next,
               chapter: { id: ch.id, title: ch.title },
               passage: ch.content.slice(start, end),
+              adherence,
+              temperature,
+              existingOnly,
             },
           });
           if (state.book !== book) return;
-          const merged = mergeChapterCards(next, extracted, ch.id, ch.title);
+          const merged = mergeChapterCards(next, extracted, ch.id, ch.title, { existingOnly });
           next = merged.bible;
           totalChanges += merged.changes.length;
         }
@@ -4786,18 +5106,96 @@ function wire() {
     sel.dataset.prevCh = sel.value;
     renderChapterDeltaFields(entryEl, entryEl.dataset.kind, +entryEl.dataset.i, sel.value);
   });
-  $('view-bible').addEventListener('click', (e) => {
+  $('view-bible').addEventListener('toggle', (e) => {
+    const details = e.target;
+    if (!(details instanceof HTMLDetailsElement) || !details.classList.contains('entry-details')) return;
+    const entry = details.closest('.entry');
+    const cardId = entry?.dataset.cardId;
+    if (cardId) {
+      if (details.open) openBibleCards.add(cardId);
+      else openBibleCards.delete(cardId);
+    }
+    const listId = entry?.parentElement?.id;
+    if (listId) syncSectionToggleButton(listId);
+  }, { capture: true });
+  $('bibleCardFilter')?.addEventListener('input', applyBibleCardFilter);
+  $('view-bible').addEventListener('click', async (e) => {
+    const toggleAll = e.target.closest('[data-toggle-all]');
+    if (toggleAll) {
+      const listId = toggleAll.dataset.toggleAll;
+      const expand = toggleAll.getAttribute('aria-expanded') !== 'true';
+      for (const details of els(`#${listId} .entry-details`)) {
+        details.open = expand;
+        const cardId = details.closest('.entry')?.dataset.cardId;
+        if (cardId) {
+          if (expand) openBibleCards.add(cardId);
+          else openBibleCards.delete(cardId);
+        }
+      }
+      syncSectionToggleButton(listId);
+      return;
+    }
     const add = e.target.closest('[data-add]');
     if (add) {
-      state.book.bible = collectBible();
+      state.book.bible = identifyCards(collectBible());
       const key = add.dataset.add;
       state.book.bible[key] = state.book.bible[key] || [];
-      if (key === 'themeLinks') {
-        state.book.bible[key].push({ id: `theme:${Date.now().toString(36)}`, name: '', category: 'Theme', color: CARD_COLORS[state.book.bible[key].length % CARD_COLORS.length], motif: '', statement: '', linkedEntities: [], linkedChapters: [], chapterNotes: {} });
-      } else {
-        state.book.bible[key].push({ name: '', description: '' });
+      const newCard = key === 'themeLinks'
+        ? { id: `theme:${Date.now().toString(36)}`, name: '', category: 'Theme', color: CARD_COLORS[state.book.bible[key].length % CARD_COLORS.length], motif: '', statement: '', linkedEntities: [], linkedChapters: [], chapterNotes: {} }
+        : { name: '', description: '' };
+      state.book.bible[key].push(newCard);
+      identifyCards(state.book.bible);
+      if (newCard.id) openBibleCards.add(newCard.id);
+      renderBible();
+      const addedEl = els(`#${key === 'characters' ? 'charList' : key === 'locations' ? 'locList' : 'themeLinkList'} .entry`).at(-1);
+      addedEl?.querySelector('input[data-f="name"]')?.focus();
+      return;
+    }
+    const condenseBtn = e.target.closest('[data-card-condense]');
+    if (condenseBtn) {
+      const entryEl = condenseBtn.closest('.entry');
+      if (!entryEl || !state.book) return;
+      const kindMap = { character: 'characters', location: 'locations', themeLink: 'themeLinks' };
+      const group = kindMap[entryEl.dataset.kind] || 'characters';
+      const idx = +entryEl.dataset.i;
+      const current = identifyCards(collectBible());
+      const card = current[group]?.[idx];
+      if (!card) return;
+      const targetField = group === 'themeLinks' ? 'statement' : 'description';
+      const content = String(card[targetField] || '').trim();
+      if (!content) return toast(`Add a ${targetField} first before condensing.`, 'err');
+      if (card.locked || card.locks?.includes(targetField)) return toast(`Unlock ${card.name || 'this card'} before condensing.`, 'err');
+      const limits = budget(state.settings, 'review', state.model);
+      if (!limits.model) return toast('Choose a model first.', 'err');
+      const prevLabel = condenseBtn.textContent;
+      condenseBtn.disabled = true;
+      condenseBtn.textContent = 'Condensing…';
+      try {
+        const res = await api('/story/condense', {
+          method: 'POST',
+          body: {
+            model: limits.model,
+            field: group,
+            name: card.name || 'Untitled',
+            content,
+            temperature: Number($('bibleTemp')?.value ?? 0.1),
+            allowSameLength: true,
+          },
+        });
+        if (res?.text && confirm(`Replace ${targetField} for "${card.name || 'this card'}"?\n\n${res.text}`)) {
+          card[targetField] = res.text.trim();
+          await persistBible(state.book, current, true);
+          renderBible();
+          renderContext();
+          toast('Card condensed and saved.', 'ok');
+        }
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        condenseBtn.disabled = false;
+        condenseBtn.textContent = prevLabel;
       }
-      renderBible(); return;
+      return;
     }
     const relAdd = e.target.closest('[data-rel-add]');
     if (relAdd) {
@@ -4809,8 +5207,9 @@ function wire() {
       if (item) {
         item[relKey] ||= [];
         item[relKey].push({ type: entryEl.dataset.kind === 'character' ? 'friend' : 'connects to', target: '', note: '' });
+        if (item.id) openBibleCards.add(item.id);
         renderBible();
-        const details = els(`#${entryEl.dataset.kind === 'character' ? 'charList' : 'locList'} .entry`)[+entryEl.dataset.i]?.querySelector('details');
+        const details = els(`#${entryEl.dataset.kind === 'character' ? 'charList' : 'locList'} .entry`)[+entryEl.dataset.i]?.querySelector('.card-details');
         if (details) details.open = true;
       }
       return;
@@ -4822,15 +5221,43 @@ function wire() {
     }
     const rm = e.target.closest('[data-rm]');
     if (rm) {
+      e.preventDefault();
+      e.stopPropagation();
       const entry = rm.closest('.entry');
+      if (!entry || !state.book) return;
       const kindMap = { character: 'characters', location: 'locations', themeLink: 'themeLinks' };
       const kind = kindMap[entry.dataset.kind] || 'locations';
-      state.book.bible = collectBible();
-      state.book.bible[kind].splice(+entry.dataset.i, 1);
-      renderBible();
+      const idx = +entry.dataset.i;
+      const next = identifyCards(collectBible());
+      const removed = next[kind]?.[idx];
+      if (!removed) return;
+      if ((removed.locked || removed.locks?.length) && !confirm(`"${removed.name || 'This card'}" has protections enabled. Remove it anyway?`)) {
+        return;
+      }
+      rm.disabled = true;
+      next[kind].splice(idx, 1);
+      if (removed.id) {
+        openBibleCards.delete(removed.id);
+        if (next.graphLayout) delete next.graphLayout[removed.id];
+      }
+      if (kind === 'themeLinks' && Array.isArray(next.themes) && /theme/i.test(removed.category || 'Theme')) {
+        const names = [removed.name, ...(removed.aliases || [])].map(identity).filter(Boolean);
+        next.themes = next.themes.filter((t) => !names.includes(identity(t)));
+      }
+      try {
+        await persistBible(state.book, next, true);
+        renderBible();
+        renderQuote();
+        renderContext();
+        toast('Removed ' + (removed.name || 'card') + '.', 'ok');
+      } catch (err) {
+        rm.disabled = false;
+        toast(err.message, 'err');
+      }
     }
   });
   $('saveBibleBtn').onclick = saveBible;
+  if ($('saveBibleTopBtn')) $('saveBibleTopBtn').onclick = saveBible;
   $('foldMemoryBtn').onclick = foldEverything;
   $('visualBibleBtn').onclick = buildVisualBible;
 

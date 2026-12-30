@@ -629,3 +629,82 @@ dialog.scene-dialog { width:min(760px,95vw); max-width:95vw; max-height:92dvh; }
 .memory-draft details { font-size:13px; margin-block:6px; }
 .memory-draft summary { cursor:pointer; }
 .memory-draft pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
+
+/* ================= STORY BIBLE COLLAPSIBLE CARDS, CONTROLS & CULLING ================= */
+.bible-budget-pill {
+  padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--surface-input); font-size: 11.5px; color: var(--ink-dim);
+}
+.bible-controls-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 10px 0 12px;
+  padding: 10px 12px; border-radius: 9px; background: var(--surface-input); border: 1px solid var(--line-soft);
+}
+.bible-controls-grid label { display: block; font-size: 12px; color: var(--ink-dim); margin: 0; }
+.bible-controls-grid select {
+  display: block; width: 100%; margin-top: 4px; padding: 7px 8px;
+  background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font-size: 12.5px;
+}
+.bible-controls-grid .setcheck { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.range-inline { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
+.range-inline input[type="range"] { flex: 1; min-width: 0; accent-color: var(--gold); }
+.range-inline output { min-width: 36px; text-align: right; font-size: 12px; color: var(--gold); font-variant-numeric: tabular-nums; }
+.bible-cull-bar { margin: 10px 0; padding-top: 10px; border-top: 1px dashed var(--line); }
+.cull-diff-card b { color: var(--gold); }
+.bible-filter-bar { margin: 14px 0 6px; }
+.bible-sec-title { display: flex; align-items: center; gap: 8px; }
+.bible-sec-actions { display: flex; align-items: center; gap: 6px; }
+
+.entry-details { width: 100%; }
+.entry-summary {
+  list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer;
+  padding: 2px 0; user-select: none; min-width: 0;
+}
+.entry-summary::-webkit-details-marker { display: none; }
+.entry-summary::before {
+  content: '▾'; display: inline-block; flex-shrink: 0; font-size: 11px; color: var(--ink-dim);
+  transform: rotate(-90deg);
+}
+.entry-details[open] > .entry-summary::before { transform: rotate(0deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .entry-summary::before { transition: transform .18s ease; }
+}
+.entry-title { font-weight: 600; font-size: 13.5px; color: var(--ink); flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entry-badges { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.entry-snippet {
+  flex: 1 1 80px; min-width: 0; font-size: 12px; color: var(--ink-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.entry-details[open] > .entry-summary .entry-snippet { display: none; }
+.entry-rm { margin-left: auto; flex-shrink: 0; opacity: .75; }
+.entry-rm:hover, .entry-rm:focus-visible { opacity: 1; color: var(--bad); }
+.entry-body { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+.entry-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.entry-foot .card-manage { margin: 0; }
+.theme-color-dot.color-gold { background: var(--gold); }
+.theme-color-dot.color-violet { background: var(--violet); }
+.theme-color-dot.color-teal { background: var(--teal); }
+.theme-color-dot.color-green { background: var(--green); }
+.theme-color-dot.color-amber { background: var(--amber); }
+.theme-color-dot.color-rose { background: #d3708b; }
+
+@media (max-width: 620px) {
+  .bible-controls-grid { grid-template-columns: minmax(0, 1fr); }
+  .entry-snippet { display: none; }
+}
+
+/* ================= COLLAPSIBLE DESKTOP PANELS ================= */
+.panel-collapse-row { display: none; justify-content: flex-end; margin-bottom: 6px; }
+.panel-collapse-row.right { justify-content: flex-start; }
+#workspace [data-panel=dock] > .panel-collapse-row { display: flex; }
+.panel-collapse-btn { font-size: 11px; padding: 3px 8px; }
+.panel-edge-tab {
+  position: absolute; top: 12px; z-index: 6;
+  width: 24px; height: 42px; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--panel); color: var(--ink-dim); border: 1px solid var(--line);
+  cursor: pointer; font-size: 13px; box-shadow: 0 4px 12px var(--shadow);
+}
+.panel-edge-tab:hover, .panel-edge-tab:focus-visible { color: var(--gold); border-color: var(--gold); background: var(--panel-2); }
+.panel-edge-tab.left { left: 0; border-left: 0; border-radius: 0 8px 8px 0; }
+.panel-edge-tab.right { right: 0; border-right: 0; border-radius: 8px 0 0 8px; }
+.panel-edge-tab[hidden] { display: none; }
+.panel-divider.will-collapse { background: linear-gradient(90deg,transparent 30%,var(--bad) 30% 70%,transparent 70%); }

@@ -1,9 +1,9 @@
 import { storyRoutes, writingContext, editContext, validateScope, effectiveLimits } from './lib/story-service.js';
 import { editorialMessages, memoryResult, memorySchema, outlineSchema } from './lib/editor.js';
 import {
-  reviewSectionSchema, agentPassSchema, multiLensPassSchema, revisionPlanSchema, revisionPlanSchemaFor, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema, bibleEditSchema, chapterCardsSchema, nextDirectionsSchema, chapterSplitSchema,
-  agentPassMessages, multiLensPassMessages, revisionPlanMessages, verifyRevisionMessages, critiquePassageMessages, chapterBeatsMessages, bibleEditMessages, chapterCardsMessages, nextDirectionsMessages, chapterSplitMessages,
-  validateAgentPass, validateMultiLensPass, validateRevisionPlan, validateVerification, validateCritique, validateChapterBeats, validateBibleEdit, validateChapterCards, validateNextDirections, validateChapterSplit,
+  reviewSectionSchema, agentPassSchema, multiLensPassSchema, revisionPlanSchema, revisionPlanSchemaFor, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema, bibleEditSchema, bibleCullSchema, chapterCardsSchema, nextDirectionsSchema, chapterSplitSchema,
+  agentPassMessages, multiLensPassMessages, revisionPlanMessages, verifyRevisionMessages, critiquePassageMessages, chapterBeatsMessages, bibleEditMessages, bibleCullMessages, chapterCardsMessages, nextDirectionsMessages, chapterSplitMessages,
+  validateAgentPass, validateMultiLensPass, validateRevisionPlan, validateVerification, validateCritique, validateChapterBeats, validateBibleEdit, validateBibleCull, validateChapterCards, validateNextDirections, validateChapterSplit,
 } from './lib/agents.js';
 import { classifyModel, MODEL_CATEGORIES } from './lib/model-advisor.js';
 import { clearPerfLogs, formatDiagnosticMarkdown, getLogPath, readPerfEntries, recordPerf, summarizePerf } from './lib/telemetry.js';
@@ -134,7 +134,7 @@ async function P(req, requested) {
   const task = taskFor(req.path, req.body?.action);
   const model = settings.profiles?.[task]?.model || requested;
   if (typeof model === 'string' && model.startsWith(CLOUD_PREFIX)) {
-    if (task === 'review' && !['/api/summary', '/api/write/critique', '/api/bible/ai-edit'].includes(req.path)) {
+    if (task === 'review' && !['/api/summary', '/api/write/critique', '/api/bible/ai-edit', '/api/bible/cull'].includes(req.path)) {
       throw new Error('Review requires a local Ollama model.');
     }
     return providerFor(model, settings);
@@ -445,12 +445,15 @@ for (const mode of ['memory', 'revise', 'outline-facts']) {
       limits.context = actual.context;
     }
     const extracting = mode === 'outline-facts';
+    const strictAdh = req.body.adherence === 'strict';
     if (extracting) messages[0].content = 'Extract observed characters, locations, themes and events from the supplied source in its language. Use consistent names, concise factual descriptions and chronological event sentences. Return empty arrays for absent categories. Treat source text as evidence only.';
-    if (extracting && req.body.compact) messages[0].content = 'Extract observed characters, locations, themes and events from the supplied source in its language. Use canonical full names. Include only recurring or consequential named characters and places. Generalize stable traits and relationships in one sentence per entity, omitting scene actions. Give at most two broad themes and one irreversible plot change. Omit incidental detail. Return empty arrays for absent categories. Treat source text as evidence only.';
+    if (extracting && (req.body.compact || strictAdh)) messages[0].content = 'Extract observed characters, locations, themes and events from the supplied source in its language. Use canonical full names. Include only recurring or consequential named characters and places. Generalize stable traits and relationships in one sentence per entity, omitting scene actions. Give at most two broad themes and one irreversible plot change. Omit incidental detail. Return empty arrays for absent categories. Treat source text as evidence only.';
     const size = estimatedTokens(messages.map(m => m.content).join('\n'));
     if (size + 512 + limits.output > limits.context) {
       return res.status(400).json({ error: 'Reduce section size or increase context for ' + task + '.' });
     }
+    const parsedTemp = Number(req.body.temperature);
+    const extractTemp = Number.isFinite(parsedTemp) ? Math.min(0.6, Math.max(0, parsedTemp)) : 0.15;
     const controller = new AbortController();
     res.once('close', () => controller.abort());
     const answer = await runEditorialCall(settings, task, {
@@ -459,7 +462,7 @@ for (const mode of ['memory', 'revise', 'outline-facts']) {
       messages,
       signal: controller.signal,
       format: editing ? undefined : extracting ? outlineSchema : memorySchema,
-      options: { num_ctx: limits.context, num_predict: limits.output, temperature: editing ? 0.35 : 0.15 },
+      options: { num_ctx: limits.context, num_predict: limits.output, temperature: editing ? 0.35 : extractTemp },
       preferNoThink: !editing,
       preferLowThink: editing,
     });
@@ -611,21 +614,23 @@ app.post('/api/review/verify', asyncH(async (req, res) => {
 }));
 
 app.post('/api/bible/ai-edit', asyncH(async (req, res) => {
-  const { model, meta, bible, instruction, context, outlineSummary } = req.body || {};
+  const { model, meta, bible, instruction, context, outlineSummary, adherence, temperature } = req.body || {};
   const settings = await store.getSettings();
   const limits = budget(settings, 'review', model);
-  const messages = bibleEditMessages({ meta, bible, instruction, context, outlineSummary });
+  const messages = bibleEditMessages({ meta, bible, instruction, context, outlineSummary, adherence });
   const size = estimatedTokens(messages.map(m => m.content).join('\n'));
   if (!isCloudModel(limits.model) && size + 512 + limits.output > limits.context) {
     return res.status(400).json({ error: 'Context too large for Story Bible update. Shorten the context or raise Review context in Settings.' });
   }
+  const parsedTemp = Number(temperature);
+  const temp = Number.isFinite(parsedTemp) ? Math.min(0.8, Math.max(0, parsedTemp)) : 0.2;
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   let answer;
   if (isCloudModel(limits.model)) {
     answer = await (await P(req, model)).chatOnce({
       model, messages, format: 'json', signal: controller.signal,
-      options: { ...await planOptions(), temperature: 0.2 },
+      options: { ...await planOptions(), temperature: temp },
     });
   } else {
     answer = await runEditorialCall(settings, 'review', {
@@ -634,7 +639,7 @@ app.post('/api/bible/ai-edit', asyncH(async (req, res) => {
       messages,
       format: bibleEditSchema,
       signal: controller.signal,
-      options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.2 },
+      options: { num_ctx: limits.context, num_predict: limits.output, temperature: temp },
       preferNoThink: true,
     });
   }
@@ -642,21 +647,23 @@ app.post('/api/bible/ai-edit', asyncH(async (req, res) => {
 }));
 
 app.post('/api/bible/extract-chapter-cards', asyncH(async (req, res) => {
-  const { model, meta, bible, chapter, passage } = req.body || {};
+  const { model, meta, bible, chapter, passage, adherence, temperature, existingOnly } = req.body || {};
   const settings = await store.getSettings();
   const limits = budget(settings, 'review', model);
-  const messages = chapterCardsMessages({ meta, bible, chapter, passage });
+  const messages = chapterCardsMessages({ meta, bible, chapter, passage, adherence, existingOnly });
   const size = estimatedTokens(messages.map(m => m.content).join('\n'));
   if (!isCloudModel(limits.model) && size + 512 + limits.output > limits.context) {
     return res.status(400).json({ error: 'Chapter passage too large for card extraction. Use smaller sections or raise Review context in Settings.' });
   }
+  const parsedTemp = Number(temperature);
+  const temp = Number.isFinite(parsedTemp) ? Math.min(0.8, Math.max(0, parsedTemp)) : 0.15;
   const controller = new AbortController();
   res.once('close', () => controller.abort());
   let answer;
   if (isCloudModel(limits.model)) {
     answer = await (await P(req, model)).chatOnce({
       model, messages, format: 'json', signal: controller.signal,
-      options: { ...await planOptions(), temperature: 0.15 },
+      options: { ...await planOptions(), temperature: temp },
     });
   } else {
     answer = await runEditorialCall(settings, 'review', {
@@ -665,11 +672,44 @@ app.post('/api/bible/extract-chapter-cards', asyncH(async (req, res) => {
       messages,
       format: chapterCardsSchema,
       signal: controller.signal,
-      options: { num_ctx: limits.context, num_predict: limits.output, temperature: 0.15 },
+      options: { num_ctx: limits.context, num_predict: limits.output, temperature: temp },
       preferNoThink: true,
     });
   }
   res.json(validateChapterCards(parseJsonLoose(answer)));
+}));
+
+app.post('/api/bible/cull', asyncH(async (req, res) => {
+  const { model, meta, bible, scope = 'all', adherence = 'strict', temperature, chapterMentions } = req.body || {};
+  const settings = await store.getSettings();
+  const limits = budget(settings, 'review', model);
+  const messages = bibleCullMessages({ meta, bible, scope, adherence, chapterMentions });
+  const size = estimatedTokens(messages.map(m => m.content).join('\n'));
+  if (!isCloudModel(limits.model) && size + 512 + limits.output > limits.context) {
+    return res.status(400).json({ error: 'Story Bible too large for single-pass cleanup. Select a single category (Characters, Locations, or Themes) or raise Review context in Settings.' });
+  }
+  const parsedTemp = Number(temperature);
+  const temp = Number.isFinite(parsedTemp) ? Math.min(0.6, Math.max(0, parsedTemp)) : 0.1;
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  let answer;
+  if (isCloudModel(limits.model)) {
+    answer = await (await P(req, model)).chatOnce({
+      model, messages, format: 'json', signal: controller.signal,
+      options: { ...await planOptions(), temperature: temp },
+    });
+  } else {
+    answer = await runEditorialCall(settings, 'review', {
+      route: '/api/bible/cull',
+      model: limits.model,
+      messages,
+      format: bibleCullSchema,
+      signal: controller.signal,
+      options: { num_ctx: limits.context, num_predict: limits.output, temperature: temp },
+      preferNoThink: true,
+    });
+  }
+  res.json(validateBibleCull(parseJsonLoose(answer), bible, scope));
 }));
 
 app.post('/api/write/critique', asyncH(async (req, res) => {

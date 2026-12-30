@@ -142,3 +142,92 @@ export function enforceLocks(before, next) {
     }
   }
 }
+
+export function applyBibleCullPlan(sourceBible, plan = {}) {
+  let next = identifyCards(structuredClone(sourceBible || {}));
+  let merged = 0;
+  let culled = 0;
+  let condensed = 0;
+
+  for (const m of (plan.merges || []).filter((item) => item && item.selected !== false)) {
+    if (!groups.includes(m.group) || !m.keepId) continue;
+    let keep = (next[m.group] || []).find((c) => c.id === m.keepId);
+    if (!keep) continue;
+    let didMerge = false;
+    for (const rid of m.removeIds || []) {
+      const target = (next[m.group] || []).find((c) => c.id === rid);
+      if (!target || target.id === m.keepId || target.locked || target.locks?.length) continue;
+      next = mergeCards(next, m.group, m.keepId, rid);
+      merged++;
+      didMerge = true;
+    }
+    if (!didMerge) continue;
+    keep = (next[m.group] || []).find((c) => c.id === m.keepId);
+    if (!keep) continue;
+    const locks = new Set(keep.locks || []);
+    if (m.mergedName && !keep.locked && identity(m.mergedName) !== identity(keep.name)) {
+      const oldName = keep.name;
+      const nextName = String(m.mergedName).trim();
+      if (nextName) {
+        keep.name = nextName;
+        keep.aliases = combine(keep.aliases || [], [oldName]).filter((a) => identity(a) !== identity(nextName));
+        for (const card of [...(next.characters || []), ...(next.locations || []), ...(next.themeLinks || [])]) {
+          for (const layer of [card, ...Object.values(card.chapterStates || {})]) {
+            for (const field of ['relationships', 'links']) {
+              if (layer[field]) layer[field] = layer[field].map((r) => (identity(r.target) === identity(oldName) ? { ...r, target: nextName } : r));
+            }
+            if (m.group === 'locations' && identity(layer.location) === identity(oldName)) layer.location = nextName;
+            if (layer.linkedEntities) layer.linkedEntities = combine([], layer.linkedEntities.map((e) => (identity(e) === identity(oldName) ? nextName : e)));
+          }
+        }
+      }
+    }
+    const descField = m.group === 'themeLinks' ? 'statement' : 'description';
+    if (m.mergedDescription && !keep.locked && !locks.has(descField)) {
+      keep[descField] = String(m.mergedDescription).trim();
+    }
+  }
+
+  for (const item of (plan.condenses || []).filter((c) => c && c.selected !== false)) {
+    if (!groups.includes(item.group) || !item.id) continue;
+    const card = (next[item.group] || []).find((c) => c.id === item.id);
+    if (!card || card.locked) continue;
+    const locks = new Set(card.locks || []);
+    let changed = false;
+    for (const field of ['description', 'role', 'arc', 'body', 'mental', 'features', 'history', 'rules', 'statement', 'motif']) {
+      if (locks.has(field)) continue;
+      if (typeof item[field] === 'string' && item[field].trim() && item[field].trim() !== String(card[field] || '').trim()) {
+        card[field] = item[field].trim();
+        changed = true;
+      }
+    }
+    if (changed) condensed++;
+  }
+
+  for (const item of (plan.culls || []).filter((c) => c && c.selected !== false)) {
+    if (!groups.includes(item.group) || !item.id) continue;
+    const arr = next[item.group] || [];
+    const idx = arr.findIndex((c) => c.id === item.id);
+    if (idx < 0) continue;
+    const card = arr[idx];
+    if (card.locked || card.locks?.length) continue;
+    arr.splice(idx, 1);
+    culled++;
+    if (next.graphLayout) delete next.graphLayout[card.id];
+    const removedNames = [card.name, ...(card.aliases || [])].map(identity).filter(Boolean);
+    for (const tl of next.themeLinks || []) {
+      if (Array.isArray(tl.linkedEntities)) {
+        tl.linkedEntities = tl.linkedEntities.filter((e) => !removedNames.includes(identity(e)));
+      }
+    }
+    if (item.group === 'themeLinks' && Array.isArray(next.themes) && /theme/i.test(card.category || 'Theme')) {
+      next.themes = next.themes.filter((t) => !removedNames.includes(identity(t)));
+    }
+  }
+
+  if (plan.applyThemes && Array.isArray(plan.themes) && plan.themes.length && !next.locks?.includes('themes')) {
+    next.themes = [...new Set(plan.themes.map((t) => String(t || '').trim()).filter(Boolean))];
+  }
+
+  return { bible: next, stats: { merged, culled, condensed } };
+}
