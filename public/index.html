@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="pageview.css" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖋️</text></svg>" />
-  <link rel="stylesheet" href="workshop.css?v=digest4">
+  <link rel="stylesheet" href="workshop.css?v=graph5">
 </head>
 <body>
 <a href="#canvas" class="skip-link visually-hidden">Skip to workspace</a>
@@ -82,6 +82,8 @@
           <span class="side-label" id="railLabel">Chapters</span>
           <button class="iconbtn sm" id="addChapterBtn" title="Add chapter">＋</button>
         </div>
+        <button id="chapterDrop" class="chipbtn" type="button">Drop or choose chapter files</button>
+        <input id="chapterFiles" type="file" accept=".txt,.md,.markdown" multiple hidden>
         <div id="chapterList" class="chapterlist"></div>
         <button class="addlink" id="addChapterLink">＋ Add chapter</button>
 
@@ -455,21 +457,28 @@
               <div class="bible-head">
                 <div>
                   <h3>World &amp; relationship graph</h3>
-                  <p class="submeta">Drag nodes to arrange. Scrub the chapter timeline to see ages, locations, and evolving relationships change.</p>
+                  <p class="submeta">Drag the background to pan. Scroll to zoom. Drop a card onto another to link them or preview a merge.</p>
                 </div>
                 <button type="button" class="btn ghost sm" id="bibleInspectContext">🔍 Inspect AI context</button>
               </div>
               <div class="story-graph-bar">
                 <label class="inline-label">Timeline view <select id="graphChapterScope"></select></label>
+                <label class="inline-label">Focus <select id="graphFocus" aria-label="Show a card and its direct connections"></select></label>
                 <div class="desk-filters" id="graphFilters">
                   <button type="button" class="chipbtn on" data-gfilter="all">All</button>
                   <button type="button" class="chipbtn" data-gfilter="character">Characters</button>
                   <button type="button" class="chipbtn" data-gfilter="location">Locations</button>
                   <button type="button" class="chipbtn" data-gfilter="theme">Themes &amp; Links</button>
                 </div>
+                <div class="scene-actions">
+                  <button class="chipbtn" id="graphOut" aria-label="Zoom out">−</button>
+                  <output id="graphZoom">100%</output>
+                  <button class="chipbtn" id="graphIn" aria-label="Zoom in">+</button>
+                  <button class="chipbtn" id="graphFit">Fit all</button>
+                </div>
                 <button type="button" class="btn ghost sm" id="graphAutoLayout">Auto-layout</button>
               </div>
-              <svg id="storyGraphSvg" class="story-graph-svg" viewBox="0 0 920 480" role="img" aria-label="Story relationship and theme graph"></svg>
+              <svg id="storyGraphSvg" class="story-graph-svg" viewBox="0 0 920 480" role="group" aria-label="Story relationship and theme graph"></svg>
               <div id="graphSelectionInfo" class="graph-selection-info" hidden></div>
             </section>
             <div class="bible-filter-bar">
@@ -1111,6 +1120,19 @@
 <div id="pv-print"></div>
 
 <div class="toast" id="toast" hidden></div>
+<dialog id="graphConnect" class="modal" aria-labelledby="graphLinkTitle">
+  <div class="modal-head"><h2 id="graphLinkTitle">Connect <span id="graphFrom"></span></h2></div>
+  <div class="modal-body">
+    <label>To card<select id="graphTarget"></select></label>
+    <label>Relationship<input id="graphRelation" maxlength="80"></label>
+    <p id="graphError" role="status"></p>
+  </div>
+  <div class="modal-foot">
+    <button class="btn ghost" id="graphCancel">Cancel</button>
+    <button class="btn ghost" id="graphMerge">Preview merge into target</button>
+    <button class="btn primary" id="graphLink">Save relationship</button>
+  </div>
+</dialog>
 <dialog id="importDialog" class="modal" aria-labelledby="importHeading">
   <div class="modal-head">
     <h2 id="importHeading">Import manuscript</h2>
@@ -1147,6 +1169,6 @@
 </dialog>
 
 <script src="vendor/jszip.min.js"></script>
-<script type="module" src="app.js?v=digest4"></script>
+<script type="module" src="app.js?v=graph5"></script>
 </body>
 </html>

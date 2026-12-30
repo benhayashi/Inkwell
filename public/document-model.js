@@ -86,16 +86,27 @@ function link(nodes, parent) {
   });
 }
 
-export function indexChapter(chapter, old = {}, boundary = null) {
+// Remap positions outside a single changed span, including edits that
+// touch the 32-character context stored with a manual scene break.
+function positionMap(before,after) {
+  let left=0, right=0;
+  while (left<before.length && before[left]===after[left]) left++;
+  while (right<Math.min(before.length,after.length)-left && before.at(-1-right)===after.at(-1-right)) right++;
+  return offset=>offset<=left ? offset : offset>=before.length-right ? offset+after.length-before.length : null;
+}
+
+export function indexChapter(chapter, old = {}, boundary = null, before) {
   const text = chapter.content || '';
   const hash = textKey(text);
+  const map = hash!==old.hash && typeof before==='string' && textKey(before)===old.hash
+    ? positionMap(before,text) : null;
   const automatic = structuralCuts(text);
   const manual = new Set();
   const suppressed = new Set();
   let pending = false;
   for (const anchor of old.boundaries || []) {
-    let offset = anchor.offset;
-    if (hash !== old.hash) {
+    let offset = map ? map(anchor.offset) : anchor.offset;
+    if (hash !== old.hash && (!map || offset == null)) {
       const needle = anchor.left + anchor.right;
       const match = text.indexOf(needle);
       if (!needle || match < 0 || match !== text.lastIndexOf(needle)) {
@@ -110,7 +121,8 @@ export function indexChapter(chapter, old = {}, boundary = null) {
     const {offset,merge} = boundary;
     if (!validPoint(text,offset) || !offset || offset === text.length) throw new Error('Choose a boundary within the chapter.');
     (merge ? manual : suppressed).delete(offset);
-    (merge ? suppressed : manual).add(offset);
+    if (merge && automatic.has(offset)) suppressed.add(offset);
+    if (!merge && !automatic.has(offset)) manual.add(offset);
   }
   const boundaries = [...manual,...suppressed].map(offset => ({
     offset, merge:suppressed.has(offset), left:text.slice(Math.max(0,offset-32),offset), right:text.slice(offset,offset+32),
@@ -139,18 +151,30 @@ export function indexChapter(chapter, old = {}, boundary = null) {
     scene.paragraphs.push(paragraph);
     scene.end = paragraph.end;
   }
+  const retained = new Map();
+  if (map) for (const scene of previous) {
+    const at = map(scene.start);
+    if (at!==null && !retained.has(at)) retained.set(at,scene);
+  }
+  let earlierChanged = false;
   for (const scene of scenes) {
-    const match = scene.paragraphs.map(p=>owners.get(p.id)).find(s=>s && !seen.has(s.id));
+    const match = retained.get(scene.start) || scene.paragraphs.map(p=>owners.get(p.id)).find(s=>s && !seen.has(s.id) && !retained.has(map?.(s.start)));
     scene.id = match?.id || uuid();
     seen.add(scene.id);
     Object.assign(scene,node(scene.start,scene.end));
     if (match?.meta) scene.meta = match.meta;
     if (match?.summary) { scene.summary = match.summary; scene.stale = match.stale || scene.hash !== match.hash; }
+    if (match?.continuityStale || earlierChanged) scene.continuityStale = true;
+    if (match?.hash !== scene.hash && previous.length) {
+      scene.stale = true;
+      earlierChanged = true;
+    }
+    if (match?.stale) scene.stale = true;
     link(scene.paragraphs,scene.id);
     scene.origin = manual.has(scene.start) ? 'manual' : 'structural';
   }
   link(scenes,chapter.id);
-  return {version:1,id:chapter.id,hash,scenes,boundaries,tokens:estimatedTokens(text),estimated:true,
+  return {version:1,id:chapter.id,hash,scenes,priorHash:old.priorHash,boundaries,tokens:estimatedTokens(text),estimated:true,
     unresolved:pending ? old.boundaries : old.unresolved || []};
 }
 

@@ -12,7 +12,7 @@ import { sections as splitSections } from './public/review.js';
 import { backup, restore } from './lib/backup.js';
 import { taskFor, prepareCall, modelDetails, checkProfiles } from './lib/workflow.js';
 import { validManuscript, extractionMessages, validAnalysis } from './lib/manuscript.js';
-import { localModel } from './public/manuscript.js';
+import { localModel, MAX_CHAPTERS } from './public/manuscript.js';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -848,6 +848,16 @@ app.put('/api/books/:id/bible/proposal', asyncH(async (req, res) => {
   res.json(await store.saveBible(req.params.id, bible, { expected }));
 }));
 app.put('/api/books/:id/bible', asyncH(async (req, res) => res.json(await store.saveBible(req.params.id, req.body || {}))));
+app.post('/api/books/:id/chapter-files', asyncH(async (req,res)=>{
+  const {entries,outline} = req.body;
+  if (!Array.isArray(entries) || !entries.length || !Array.isArray(outline?.chapters) ||
+      entries.length+outline.chapters.length>MAX_CHAPTERS ||
+      entries.some(e=>typeof e?.title!=='string' || !e.title.trim() || typeof e.content!=='string' || !e.content.trim() || e.content.includes('\0'))) {
+    return res.status(400).json({error:'Choose chapter text files.'});
+  }
+  const saved = await store.saveOutline(req.params.id,outline,entries);
+  res.json({added:saved.chapters.slice(-entries.length)});
+}));
 app.put('/api/books/:id/outline', asyncH(async (req, res) => res.json(await store.saveOutline(req.params.id, req.body || {}))));
 app.post('/api/books/:id/chapters/:chapterId/document', asyncH(async (req, res) => {
   const { id, chapterId } = req.params;
@@ -855,10 +865,16 @@ app.post('/api/books/:id/chapters/:chapterId/document', asyncH(async (req, res) 
   if (typeof expected !== 'string' || (boundaries && (!Array.isArray(boundaries) || boundaries.length > 200))) {
     return res.status(400).json({error:'Save the passage and select up to 200 boundaries.'});
   }
+  if (!revision && !req.body.localOnly) {
+    const book = await store.indexedBook(id);
+    const ch = book.outline.chapters.find(ch=>ch.id===chapterId);
+    if (!ch || ch.content !== expected) return res.status(409).json({error:'Save the current chapter first.'});
+    if (!boundaries && !metadata && !reset) return res.json(ch.document);
+  }
   res.json(await store.chapterDocument(id,chapterId,{expected,revision,boundaries,metadata,reset}));
 }));
 app.put('/api/books/:id/chapters/:chapterId', asyncH(async (req, res) => {
-  await store.saveChapter(req.params.id, req.params.chapterId, req.body?.content || '',req.body?.expected);
+  await store.saveChapter(req.params.id, req.params.chapterId, req.body?.content || '',req.body?.expected,req.body?.anchor);
   res.json({ ok: true });
 }));
 app.put('/api/books/:id/plan', asyncH(async (req, res) => res.json(await store.savePlan(req.params.id, req.body || {}))));

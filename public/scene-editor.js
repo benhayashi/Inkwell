@@ -1,7 +1,7 @@
 import { estimatedTokens } from './budget.js';
-import { rangeFor } from './document-model.js';
+import { rangeFor, indexChapter, validPoint } from './document-model.js';
 
-export function setupScenes({ state, api, currentChapter, flush, toast, suggest }) {
+export function setupScenes({ state, api, currentChapter, flush, toast, splitChapter, suggest }) {
   const dialog = document.createElement('dialog');
   dialog.className = 'modal scene-dialog';
   dialog.setAttribute('aria-labelledby','sceneTitle');
@@ -14,11 +14,18 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
         <label>Revision scope<select id="sceneScope"><option value="scenes">Scene range</option>
           <option value="span">Text selection</option><option value="chapter">Full chapter</option></select></label>
       </div>
+      <div class="scene-grid">
+        <label>Minimum tokens<input id="sceneMin" type="number" min="1" value="500"></label>
+        <label>Maximum tokens<input id="sceneMax" type="number" min="1" value="1500"></label>
+        <button id="sceneLock">Lock edit target</button>
+      </div>
       <p id="sceneStats"></p>
+      <div id="sceneSizes" class="scene-actions"></div>
+      <p id="sceneModels"></p>
       <button id="sceneCount">Count selected text</button>
       <div class="scene-actions">
-        <button id="sceneSplit">Split at cursor</button><button id="sceneMerge">Merge with previous</button>
-        <button id="sceneAuto">Suggest breaks</button><button id="sceneReset">Reset breaks</button>
+        <button id="sceneSplit">Split scene at cursor</button><button id="sceneChapter">Split chapter at cursor</button><button id="sceneMerge">Merge with previous</button>
+        <button id="sceneAuto">Auto-detect scene breaks</button><button id="sceneReset">Reset breaks</button>
       </div>
       <div id="sceneCuts"></div>
       <details>
@@ -30,7 +37,8 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
         </div>
         <label>Characters, comma separated<input id="sceneCharacters"></label>
         <label>Summary<textarea rows="2" maxlength="600" id="sceneSummary"></textarea></label>
-        <button id="sceneSave">Save notes</button>
+        <div class="scene-actions"><button id="sceneSummarize">Draft summary for this passage</button>
+        <button id="sceneSave">Save notes</button></div>
       </details>
       <label>Editorial instructions<textarea rows="3" id="sceneNotes" maxlength="2000" placeholder="Keep the same POV and tighten the dialogue."></textarea></label>
       <div class="scene-actions">
@@ -46,8 +54,78 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
   const $ = key => document.getElementById('scene'+key);
   const editor = document.getElementById('editor');
   for (const button of dialog.querySelectorAll('.modal-body button')) button.className = 'btn ghost sm';
-  let chapter, book, doc, span, request, lastPlan;
+  let chapter, book, doc, span, request, lastPlan, caret, locked;
+  const ranges = () => [Number($('Min').value),Number($('Max').value)];
+  function badge(tokens) {
+    const [low,high] = ranges();
+    return '~'+tokens+' tokens'+(tokens>high ? ' · Oversized' : tokens<low ? ' · Short' : '');
+  }
+  function sizes() {
+    const [low,high] = ranges();
+    if (!Number.isInteger(low) || !Number.isInteger(high) || low<1 || low>high) {
+      $('Sizes').textContent = 'Enter a positive range with maximum ≥ minimum.';
+      return;
+    }
+    try { localStorage.setItem('inkwell.chunkRange',JSON.stringify([low,high])); } catch {}
+    $('Sizes').replaceChildren(...doc.scenes.map((s,i)=>{
+      const button = document.createElement('button');
+      button.className = 'chipbtn';
+      button.classList.toggle('over-range',s.tokens>high);
+      button.textContent = 'Scene '+(i+1)+' · '+badge(s.tokens)+(s.stale?' · Refresh summary':'')+(s.continuityStale?' · Check continuity':'');
+      button.disabled = !!locked;
+      button.onclick = ()=>{ $('First').value=s.id; $('First').onchange(); };
+      return button;
+    }));
+  }
+  try {
+    const range = JSON.parse(localStorage.getItem('inkwell.chunkRange'));
+    if (range) [$('Min').value,$('Max').value] = range;
+  } catch {}
+  $('Min').oninput = $('Max').oninput = sizes;
+  const targets = new WeakMap();
+  function lockState() {
+    for (const key of ['First','Last','Scope','Node']) $(key).disabled = !!locked;
+    $('Lock').textContent = locked ? 'Unlock edit target' : 'Lock edit target';
+    $('Lock').disabled = !locked && span.start===span.end;
+    $('Chapter').disabled = $('Split').disabled = !!locked || !caret || caret===chapter.content.length || !validPoint(chapter.content,caret);
+    $('Merge').disabled = !!locked || !selected().start;
+    for (const key of ['Reset','Auto']) $(key).disabled = !!locked;
+    sizes();
+  }
+  $('Lock').onclick = ()=>{
+    if (locked) { targets.delete(chapter); locked=null; }
+    else {
+      locked = {source:chapter.content,span:{...span}};
+      targets.set(chapter,locked);
+      $('Scope').value='span';
+    }
+    $('Cuts').replaceChildren();
+    update();
+  };
+  $('Chapter').onclick = ()=>{ dialog.close(); splitChapter(chapter,caret); };
+  let liveTimer;
+  const maps = new WeakMap();
+  function remember() {
+    maps.set(chapter,{document:doc,source:chapter.content});
+  }
+  function liveSize() {
+    const ch = currentChapter();
+    if (!ch) return;
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(()=>{
+      if (ch!==currentChapter()) return;
+      const saved = maps.get(ch);
+      const live = saved?.source===editor.value ? saved.document :
+        indexChapter({...ch,content:editor.value},saved?.document || {},null,saved?.source);
+      const active = live.scenes.findLast(s=>s.start<=editor.selectionStart);
+      $('Open').textContent = 'Scenes · '+badge(active.tokens);
+      $('Open').classList.toggle('over-range',active.tokens>ranges()[1]);
+    },200);
+  }
+  editor.addEventListener('input',()=>{ targets.delete(currentChapter()); liveSize(); });
+  editor.addEventListener('selectionchange',liveSize);
   const scope = () => {
+    if (locked) return locked.span;
     const type = $('Scope').value;
     if (type === 'span') return span;
     return {type,first:$('First').value,last:$('Last').value};
@@ -77,6 +155,7 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
     $('Stats').textContent = 'Characters '+range.start+'–'+range.end+' · ~'+estimatedTokens(passage(range))+' tokens · '+doc.scenes.length+
       ' scenes'+(doc.unresolved.length ? ' · Review displaced breaks after edits' : '');
     $('Draft').disabled = !passage(range).trim();
+    lockState();
   }
   function populate(at) {
     $('Cuts').replaceChildren();
@@ -102,7 +181,7 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
       request = null;
       for (const el of dialog.querySelectorAll('button,input,select,textarea')) el.disabled = disabled.includes(el);
       if (doc && dialog.open) {
-        $('Merge').disabled = !selected().start;
+        lockState();
         $('Draft').disabled = !passage(rangeFor(doc,scope())).trim();
       }
     }
@@ -111,7 +190,8 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
     return run(async post=>{
       doc = await post('/books/'+book.meta.id+'/chapters/'+chapter.id+'/document',
         {expected:chapter.content,revision:doc.hash,...options});
-      $('Scope').value = 'scenes';
+      remember();
+      if (!locked) $('Scope').value = 'scenes';
       populate(at);
       $('Status').textContent = 'Scene map saved.';
     });
@@ -120,7 +200,12 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
     const ch = currentChapter();
     if (!ch) return toast('Open a chapter first.','err');
     if (request) return;
-    span = {type:'span',start:editor.selectionStart,end:editor.selectionEnd};
+    caret = editor.selectionStart;
+    locked = targets.get(ch);
+    if (locked?.source !== editor.value) locked = null;
+    span = locked?.span || {type:'span',start:caret,end:editor.selectionEnd};
+    const profile = task=>state.settings.profiles?.[task]?.model || state.model || 'Choose in Settings';
+    $('Models').textContent = 'Planner · '+profile('plan')+'   /   Prose · '+profile('refine');
     try {
       await flush();
       if (currentChapter() !== ch) return;
@@ -128,6 +213,7 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
       book = state.book;
       doc = await api('/books/'+book.meta.id+'/chapters/'+ch.id+'/document',{method:'POST',body:{expected:ch.content}});
       if (currentChapter() !== ch || editor.value !== ch.content) return toast('Reopen Scenes after saving.','err');
+      remember();
       $('Notes').value = '';
       lastPlan = null;
       $('Scope').options[1].disabled = span.start === span.end;
@@ -138,7 +224,7 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
     } catch(e) { toast(e.message,'err'); }
   };
   dialog.querySelector('[data-close]').onclick = ()=>dialog.close();
-  dialog.onclose = ()=>request?.abort();
+  dialog.onclose = ()=>{ request?.abort(); liveSize(); };
   $('Node').onchange = metadata;
   $('Scope').onchange = update;
   $('First').onchange = () => {
@@ -160,9 +246,15 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
   });
   $('Notes').oninput = () => { if (!$('Notes').value.trim()) lastPlan = null; clear(); };
   $('Buffer').oninput = clear;
+  $('Summarize').onclick = ()=>run(async post=>{
+    const node = [selected(),...selected().paragraphs].find(n=>n.id===$('Node').value);
+    const result = await post('/story/plan',{...payload(),mode:'summary',scope:{type:'span',start:node.start,end:node.end}});
+    $('Summary').value = result.summary;
+    $('Status').textContent = 'Review the draft summary, then save notes to confirm it.';
+  });
   $('Save').onclick = ()=>save({metadata:{id:$('Node').value,pov:$('Pov').value,location:$('Location').value,
     transition:$('Transition').value,characters:$('Characters').value.split(','),summary:$('Summary').value}});
-  $('Split').onclick = ()=>save({boundaries:[{offset:span.start}]},span.start);
+  $('Split').onclick = ()=>save({boundaries:[{offset:caret}]},caret);
   $('Merge').onclick = ()=>save({boundaries:[{offset:selected().start,merge:true}]});
   $('Reset').onclick = ()=>{ if (confirm('Restore automatic breaks? This discards manual scene boundaries.')) save({reset:true}); };
   $('Select').onclick = ()=>{
@@ -188,19 +280,28 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
       const check = document.createElement('input');
       check.type = 'checkbox';
       check.onchange = ()=>check.checked ? chosen.add(offset) : chosen.delete(offset);
-      label.append(check,' '+chapter.content.slice(offset,offset+45)+'… · '+reason);
+      label.className = 'break-preview';
+      const marker = document.createElement('span');
+      marker.textContent = chapter.content.slice(Math.max(0,offset-60),offset).trimEnd()+'\n✂ '+reason+'\n'+chapter.content.slice(offset,offset+75).trimStart();
+      label.append(check,marker);
       cuts.append(label);
     }
     const apply = document.createElement('button');
     apply.className = 'btn ghost sm';
     apply.textContent = 'Apply selected breaks';
-    apply.onclick = ()=>{ if (chosen.size) save({boundaries:[...chosen].map(offset=>({offset}))}); };
-    cuts.append(apply);
+    apply.onclick = ()=>{ if (!chosen.size) $('Status').textContent='Select a proposed break first.'; else save({boundaries:[...chosen].map(offset=>({offset}))}); };
+    const dismiss = document.createElement('button');
+    dismiss.className = 'btn ghost sm';
+    dismiss.textContent = 'Dismiss breaks';
+    dismiss.onclick = ()=>{ cuts.replaceChildren(); clear(); };
+    cuts.append(apply,dismiss);
   });
   $('Plan').onclick = ()=>run(async post=>{
-    const result = await post('/story/plan',payload());
+    const notes = $('Notes').value.split(/(?:^|\n\n)Planner brief\n/)[0].trim();
+    if (notes.length>1800) throw new Error('Leave at least 200 characters for the planner brief.');
+    const result = await post('/story/plan',{...payload(),notes});
     lastPlan = JSON.stringify(scope());
-    $('Notes').value = [$('Notes').value.trim(),result.brief].filter(Boolean).join('\n\n').slice(0,2000);
+    $('Notes').value = [notes, 'Planner brief\n'+result.brief].filter(Boolean).join('\n\n').slice(0,2000);
     $('Status').textContent = 'Plan from '+result.model+' · '+(result.trace.join(', ') || 'passage only')+' · Edit the instructions before previewing.';
   });
   async function inspect(post,previewRevision) {
@@ -210,8 +311,9 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
       if (!result.text?.trim()) throw new Error('No prose returned. Check the response budget.');
       const {start,end} = result.anchor;
       const original = chapter.content.slice(start,end);
-      const text = original.match(/^\s*/)[0]+result.text.trim()+original.match(/\s*$/)[0];
-      suggest({source:chapter.content,bookId:book.meta.id,chapterId:chapter.id,selStart:start,selEnd:end,text,anchor:result.anchor});
+      if (result.target_excerpt!==original) throw new Error('The edit target changed. Reopen Scenes.');
+      const text = result.replacement_text;
+      suggest({source:chapter.content,bookId:book.meta.id,chapterId:chapter.id,selStart:start,selEnd:end,text,anchor:result.anchor,fuzzy:result.fuzzy});
       dialog.close();
       return;
     }
@@ -229,4 +331,17 @@ export function setupScenes({ state, api, currentChapter, flush, toast, suggest 
   });
   $('Inspect').onclick = ()=>run(post=>inspect(post,false));
   $('Draft').onclick = ()=>run(post=>inspect(post,true));
+  return async function showSize() {
+    const ch=currentChapter();
+    if (!ch) return;
+    if (!maps.has(ch)) {
+      const source=ch.content;
+      try {
+        const document=await api('/books/'+state.book.meta.id+'/chapters/'+ch.id+'/document',
+          {method:'POST',body:{expected:source,localOnly:true}});
+        if (!maps.has(ch)) maps.set(ch,{source,document});
+      } catch { /* Keep structural counts available while writing offline. */ }
+    }
+    if (ch===currentChapter()) liveSize();
+  };
 }

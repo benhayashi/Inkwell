@@ -1,3 +1,5 @@
+import { setupChapterFiles } from './chapter-files.js';
+import { setupGraph } from './graph-controls.js';
 import { setupScenes } from './scene-editor.js';
 import { setupMemory } from './memory-sync.js';
 import { proposal, identifyCards, matchesName, applyBibleCullPlan, identity } from './canon.js';
@@ -2092,7 +2094,10 @@ async function stopDrawing() {
 // ============================================================
 //  WRITE
 // ============================================================
+let showSceneSize;
 function renderWrite() {
+  $('sceneOpen').textContent='Scenes';
+  $('sceneOpen').classList.remove('over-range');
   $('lastUsage').textContent = '';
   if (!state.chapterId) state.chapterId = chapters()[0]?.id || null;
   const ch = currentChapter();
@@ -2109,6 +2114,7 @@ function renderWrite() {
   $('ed-chapter-title').value = ch.title || '';
   $('ed-chapter-summary').textContent = ch.summary || '';
   $('editor').value = ch.content || '';
+  showSceneSize?.();
   renderIllustration();
   renderWriteBeats();
   renderWriteBible();
@@ -2643,7 +2649,7 @@ function renderSuggestion(action, text, selection) {
   else body.textContent = text;
 }
 
-function acceptSuggestion() {
+async function acceptSuggestion() {
   const s = state.lastSuggestion;
   if (!s?.text) return;
   const editor = $('editor'), v = editor.value;
@@ -2651,7 +2657,32 @@ function acceptSuggestion() {
     closeSuggestion();
     return toast('The original passage changed. Make a new suggestion before accepting.', 'err');
   }
-  state.lastAiUndo = { bookId: s.bookId, chapterId: s.chapterId, previousContent: v, findingRef: s.findingRef || null };
+  const undo = { bookId: s.bookId, chapterId: s.chapterId, previousContent: v, findingRef: s.findingRef || null };
+  if (s.anchor) {
+    const ch = currentChapter();
+    const content = v.slice(0,s.selStart) + s.text + v.slice(s.selEnd);
+    if (ch.content!==v || v.slice(s.selStart,s.selEnd)!==s.selection) return toast('Save your changes and reopen Scenes.', 'err');
+    $('sug-accept').disabled = editor.readOnly = true;
+    try {
+      await api('/books/'+s.bookId+'/chapters/'+ch.id,{method:'PUT',body:{content,expected:v,anchor:s.anchor}});
+      lastChapterSource.set(ch,content);
+      ch.content = content;
+      if (ch!==currentChapter()) return;
+      editor.value = content;
+      state.lastAiUndo = undo;
+      $('undoAiBtn').hidden = false;
+      closeSuggestion();
+      state.revision = null;
+      updateWordcount();
+      renderChapterRail();
+      memorySync.schedule();
+      showSceneSize?.();
+      toast('Scene revision saved.', 'ok');
+    } catch (error) { toast(error.message,'err'); }
+    finally { $('sug-accept').disabled = editor.readOnly = false; }
+    return;
+  }
+  state.lastAiUndo = undo;
   if (s.action === 'continue' || s.action === 'describe') {
     const at = s.action === 'describe' && s.caret != null ? s.caret : v.length;
     const before = v.slice(0, at);
@@ -3203,7 +3234,7 @@ function wireOrganizeModal() {
       }
       await api(`/books/${bookId}/chapters/${orig.id}`, {
         method: 'PUT',
-        body: { content: parts[0].content },
+        body: { content: parts[0].content, expected:orgPendingSplit.source ?? orig.content },
       });
       state.book = await api('/books/' + bookId);
   persistedBible.set(state.book, structuredClone(state.book.bible));
@@ -3391,6 +3422,7 @@ function wireOutlineFacts() {
   };
 }
 
+let graphControls;
 let graphFilter = 'all';
 let graphSelectedNodeId = '';
 let graphChapterScope = '';
@@ -3415,14 +3447,25 @@ function renderStoryGraph() {
   const chId = $('graphChapterScope')?.value || '';
   graphChapterScope = chId;
   const model = buildStoryGraphModel(state.book, chId);
-  const visibleNodes = model.nodes.filter((n) => graphFilter === 'all' || n.kind === graphFilter);
+  const focus = $('graphFocus');
+  const chosen = focus.value;
+  focus.replaceChildren(new Option('All connections',''), ...model.nodes.slice()
+    .sort((a,b)=>a.name.localeCompare(b.name)).map(n=>new Option(n.name+' · '+n.kind,n.id)));
+  if (model.nodes.some(n=>n.id===chosen)) focus.value=chosen;
+  const neighbours = new Set([focus.value]);
+  const related = edge=>edge.from===focus.value || edge.to===focus.value;
+  for (const edge of model.edges.filter(related)) {
+    neighbours.add(edge.from);
+    neighbours.add(edge.to);
+  }
+  const visibleNodes = model.nodes.filter(n => focus.value ? neighbours.has(n.id) : graphFilter==='all' || n.kind===graphFilter);
   const visibleIds = new Set(visibleNodes.map((n) => n.id));
   const nodeById = new Map(model.nodes.map((n) => [n.id, n]));
-  const visibleEdges = model.edges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to));
+  const visibleEdges = model.edges.filter((e) => (!focus.value || related(e)) && visibleIds.has(e.from) && visibleIds.has(e.to));
 
   const maxY = Math.max(420, ...visibleNodes.map((n) => n.y + 70));
   const maxX = Math.max(920, ...visibleNodes.map((n) => n.x + 110));
-  svg.setAttribute('viewBox', `0 0 ${maxX} ${maxY}`);
+  graphControls.set(model,visibleNodes,focus.value || graphFilter);
   const NS = 'http://www.w3.org/2000/svg';
   const mk = (tag, attrs = {}) => {
     const el = document.createElementNS(NS, tag);
@@ -3449,14 +3492,20 @@ function renderStoryGraph() {
     const from = nodeById.get(edge.from);
     const to = nodeById.get(edge.to);
     if (!from || !to) continue;
+    const dx=to.x-from.x, dy=to.y-from.y;
+    const bend = Math.abs(dy)<45 && Math.abs(dx)>260 ? -105 : 0;
+    const bow = Math.abs(dx)<95 && Math.abs(dy)>160 ? 125 : 0;
+    const midX=(from.x+to.x)/2, midY=(from.y+to.y)/2;
+    const cx=midX+bow, cy=midY+bend;
+    const distance=Math.max(Math.abs(to.x-cx)/72,Math.abs(to.y-cy)/25,1);
     const path = mk('path', {
-      d: `M${from.x} ${from.y} L${to.x} ${to.y}`,
+      d: `M${from.x} ${from.y} Q${cx} ${cy} ${to.x-(to.x-cx)/distance} ${to.y-(to.y-cy)/distance}`,
       class: `sg-edge color-${edge.color}${edge.evolved ? ' evolved' : ''}`,
       'marker-end': 'url(#sg-arrow)',
     });
     svg.append(path);
     if (edge.label) {
-      const lbl = mk('text', { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - 4, class: 'sg-edge-label' });
+      const lbl = mk('text', { x: midX+bow/2, y: midY+bend/2 - 4, class: 'sg-edge-label' });
       lbl.textContent = edge.label;
       svg.append(lbl);
     }
@@ -3468,7 +3517,7 @@ function renderStoryGraph() {
     const g = mk('g', {
       class: `sg-node kind-${node.kind} color-${node.color}${node.active === false ? ' inactive' : ''}${graphSelectedNodeId === node.id ? ' selected' : ''}`,
       transform: `translate(${node.x},${node.y})`,
-      'data-gnode': node.id,
+      'data-gnode': node.id,tabindex:0,role:'button','aria-label':node.name,
     });
     g.append(mk('rect', { x: -nw / 2, y: -nh / 2, width: nw, height: nh }));
     const title = mk('text', { x: 0, y: -3, class: 'sg-node-title' });
@@ -3477,6 +3526,13 @@ function renderStoryGraph() {
     sub.textContent = (node.subtitle || '').length > 22 ? node.subtitle.slice(0, 21) + '…' : (node.subtitle || '');
     g.append(title, sub);
 
+    g.onkeydown = e=>{
+      if (e.key==='Enter' || e.key===' ') {
+        e.preventDefault();
+        graphControls.connect(node);
+      }
+    };
+    g.onpointercancel = ()=>renderStoryGraph();
     let dragging = null;
     g.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
@@ -3509,10 +3565,19 @@ function renderStoryGraph() {
       dragging = null;
       g.releasePointerCapture(e.pointerId);
       if (wasMoved) {
-        state.book.bible.graphLayout ||= {};
-        state.book.bible.graphLayout[node.id] = { x: node.x, y: node.y };
-        renderStoryGraph();
-        persistBible(state.book, state.book.bible).catch(e => toast(e.message,'err'));
+        const point = new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+        const target = visibleNodes.find(n=>n.id!==node.id && Math.abs(point.x-n.x)<=nw/2 && Math.abs(point.y-n.y)<=nh/2);
+        if (target) {
+          renderStoryGraph();
+          graphControls.connect(node,target);
+          return;
+        }
+        const book = state.book;
+        const next = collectBible();
+        next.graphLayout = {...next.graphLayout,[node.id]:{x:node.x,y:node.y}};
+        try { await persistBible(book,next); }
+        catch (error) { toast(error.message,'err'); }
+        if (state.book===book) renderStoryGraph();
       } else {
         graphSelectedNodeId = node.id;
         renderStoryGraph();
@@ -3528,6 +3593,16 @@ function renderStoryGraph() {
     const strong = document.createElement('strong');
     strong.textContent = `${sel.name} · ${sel.subtitle}`;
     info.append(strong, document.createTextNode(sel.detail || 'No extra details yet.'));
+    const connect = document.createElement('button');
+    connect.className = 'chipbtn';
+    connect.textContent = 'Connect to…';
+    connect.onclick = ()=>graphControls.connect(sel);
+    info.append(connect);
+    const narrow = document.createElement('button');
+    narrow.className = 'chipbtn';
+    narrow.textContent = focus.value===sel.id ? 'Show all cards' : 'Focus on connections';
+    narrow.onclick = ()=>{ focus.value = focus.value===sel.id ? '' : sel.id; focus.onchange(); };
+    info.append(narrow);
     const group = {character:'characters',location:'locations',theme:'themeLinks'}[sel.kind];
     const index = state.book.bible[group]?.findIndex(c => c.id === sel.id);
     if (index >= 0) {
@@ -4472,8 +4547,49 @@ const doExport = async () => { await flushEdits(); window.location = '/api/books
 //  WIRING
 // ============================================================
 function wire() {
-  setupScenes({ state, api, currentChapter, flush:flushEdits, toast,
-    suggest({source, bookId, chapterId, selStart, selEnd, text, anchor}) {
+  setupChapterFiles({state,currentChapter,toast,
+    async append(book,ch,text) {
+      await flushEdits();
+      if (book!==state.book || !chapters().includes(ch)) throw new Error('Reopen the chapter.');
+      const content = [ch.content,text].filter(Boolean).join('\n\n');
+      await api('/books/'+book.meta.id+'/chapters/'+ch.id,{method:'PUT',body:{expected:ch.content,content}});
+      lastChapterSource.set(ch,content);
+      ch.content=content;
+      if (state.book!==book) return;
+      if (state.view==='write' && currentChapter()===ch) renderWrite();
+      if (state.view==='outline') renderOutline();
+      renderChapterRail();
+      memorySync.schedule();
+    },
+    async add(book,entries) {
+      await flushEdits();
+      if (book!==state.book) throw new Error('Reopen the book.');
+      const result = await api('/books/'+book.meta.id+'/chapter-files',{method:'POST',
+        body:{entries,outline:{acts:acts(),chapters:chapters().map(stripContent)}}});
+      if (state.book!==book) return;
+      const top = Math.max(-(CARD_H+GAP_Y),...chapters().map(c=>c.y ?? 0))+CARD_H+GAP_Y;
+      for (const [i,meta] of result.added.entries()) {
+        const ch = {...meta,content:entries[i].content,x:(i%3)*(CARD_W+GAP_X),y:top+Math.floor(i/3)*(CARD_H+GAP_Y)};
+        lastChapterSource.set(ch,ch.content);
+        chapters().push(ch);
+      }
+      state.chapterId = result.added[0].id;
+      saveOutlineDebounced();
+      renderChapterRail();
+      go('write');
+      memorySync.schedule();
+    },
+  });
+  showSceneSize = setupScenes({ state, api, currentChapter, flush:flushEdits, toast,
+    splitChapter(ch,at) {
+      openOrganizeModal('split',ch.id);
+      orgPendingSplit = {chapterId:ch.id,source:ch.content,rationale:'Split at the cursor',parts:[
+        {title:ch.title,summary:ch.summary,beats:ch.beats,content:ch.content.slice(0,at)},
+        {title:ch.title+' — Part 2',summary:'',beats:[],content:ch.content.slice(at)},
+      ]};
+      renderOrgSplitPreview();
+    },
+    suggest({source, bookId, chapterId, selStart, selEnd, text, anchor, fuzzy}) {
       if (bookId !== state.book.meta.id || chapterId !== state.chapterId || source !== $('editor').value) {
         throw new Error('The original chapter changed. Reopen Scenes.');
       }
@@ -4482,10 +4598,21 @@ function wire() {
       openSuggestion();
       $('sug-retry').hidden = true;
       renderSuggestion('rewrite', text, selection);
-      $('sug-label').textContent = 'Scene revision · review changes';
+      $('sug-label').textContent = fuzzy ? 'Review a spacing or punctuation match' : 'Scene revision · review changes';
     },
   });
   profiles = setupProfiles({ api, state, currentChapter, toast, flush: flushEdits });
+  graphControls = setupGraph({
+    state,collect:collectBible,persist:persistBible,toast,
+    refresh(){ renderBible(); renderContext(); },
+    merge(group,keep,drop){
+      state.book.bible = collectBible();
+      cardTools.select(group,state.book.bible[group].findIndex(card=>card.id===keep));
+      $('canonFrom').value=drop;
+      $('canonMerge').click();
+      $('canonPreview').scrollIntoView({block:'nearest'});
+    },
+  });
   cardTools = setupCardControls({
     state, api, collect: collectBible, persist: persistBible, toast,
     refresh() { renderBible(); renderContext(); }
@@ -5065,14 +5192,24 @@ function wire() {
   // bible
   $('graphChapterScope').onchange = renderStoryGraph;
   $('graphAutoLayout').onclick = async () => {
-    delete state.book.bible.graphLayout;
+    const next = collectBible();
+    delete next.graphLayout;
+    try { await persistBible(state.book,next); }
+    catch (error) { return toast(error.message,'err'); }
+    graphControls.reset();
     renderStoryGraph();
-    await persistBible(state.book, state.book.bible).catch(e => toast(e.message,'err'));
     toast('Graph layout reset.', 'ok');
+  };
+  $('graphFocus').onchange = ()=>{
+    graphSelectedNodeId = $('graphFocus').value;
+    graphFilter='all';
+    els('#graphFilters button').forEach(b=>b.classList.toggle('on',b.dataset.gfilter==='all'));
+    renderStoryGraph();
   };
   $('graphFilters').onclick = (e) => {
     const btn = e.target.closest('[data-gfilter]');
     if (!btn) return;
+    $('graphFocus').value = '';
     graphFilter = btn.dataset.gfilter;
     els('#graphFilters button').forEach((b) => b.classList.toggle('on', b === btn));
     renderStoryGraph();

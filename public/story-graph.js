@@ -97,7 +97,7 @@ export function resolveBibleAtChapter(bible = {}, chapters = [], chapterId = '')
     .filter((c) => c && String(c.name || '').trim())
     .map((c) => {
       let effectiveAge = String(c.age || '').trim();
-      let effectiveLocation = '';
+      let effectiveLocation = String(c.location || '').trim();
       let effectiveRels = cleanRelList(c.relationships);
       const bodyNotes = c.body ? [String(c.body).trim()] : [];
       const mentalNotes = c.mental ? [String(c.mental).trim()] : [];
@@ -183,6 +183,7 @@ export function resolveBibleAtChapter(bible = {}, chapters = [], chapterId = '')
         || Boolean(chapterNotes[chapterId]);
 
       return {
+        aliases:t.aliases,
         id: t.id || slugifyId('theme', t.name, idx),
         name: String(t.name).trim(),
         category: String(t.category || 'Theme').trim() || 'Theme',
@@ -229,11 +230,11 @@ export function buildStoryGraphModel(book, chapterId = '') {
   // Layout bands: Themes top row, Characters left/center grid, Locations right grid.
   const width = 920;
   resolved.themeLinks.forEach((t, i) => {
-    const count = resolved.themeLinks.length;
+    const count = Math.min(5,resolved.themeLinks.length);
     const spacing = Math.min(200, (width - 140) / Math.max(count, 1));
     const startX = (width - spacing * (count - 1)) / 2;
     addNode({
-      id: t.id,
+      id: t.id, aliases:t.aliases,
       kind: 'theme',
       index: i,
       name: t.name,
@@ -241,12 +242,12 @@ export function buildStoryGraphModel(book, chapterId = '') {
       color: t.color,
       detail: [t.statement, t.motif && `Motif: ${t.motif}`, t.effectiveNote && `Ch note: ${t.effectiveNote}`].filter(Boolean).join('\n'),
       active: t.activeInChapter,
-      x: startX + i * spacing,
-      y: 72 + (i % 2) * 34,
+      x: startX + (i % 5) * spacing,
+      y: 60 + Math.floor(i/5)*90,
     });
   });
 
-  const charTop = resolved.themeLinks.length ? 195 : 105;
+  const charTop = 80 + 90*Math.ceil(resolved.themeLinks.length/5);
   resolved.characters.forEach((c, i) => {
     const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(resolved.characters.length || 1))));
     const col = i % cols;
@@ -307,7 +308,7 @@ export function buildStoryGraphModel(book, chapterId = '') {
   };
 
   for (const c of resolved.characters) {
-    const fromNode = byName.get(normKey(c.name));
+    const fromNode = nodes.find(n=>n.id===c.id) || byName.get(normKey(c.name));
     if (!fromNode) continue;
     for (const r of c.effectiveRelationships) {
       const toNode = byName.get(normKey(r.target));
@@ -320,7 +321,7 @@ export function buildStoryGraphModel(book, chapterId = '') {
   }
 
   for (const l of resolved.locations) {
-    const fromNode = byName.get(normKey(l.name));
+    const fromNode = nodes.find(n=>n.id===l.id) || byName.get(normKey(l.name));
     if (!fromNode) continue;
     for (const link of l.effectiveLinks) {
       const toNode = byName.get(normKey(link.target));

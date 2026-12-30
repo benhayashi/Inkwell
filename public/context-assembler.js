@@ -73,7 +73,7 @@ export function assembleContext({ book, chapter, doc, scope, render, maximum, ou
       const {chapterStates,chapterNotes,chapterTimelineNotes,mergedIds,linkedChapters,locks,locked,id,...facts} = card;
       add('Bible · '+card.name,JSON.stringify(facts));
     }
-    for (const field of ['themes','style','tone','lore','refrain']) {
+    for (const field of ['themes','styleGuide','style','tone','lore','refrain']) {
       const value = bible[field];
       if (value?.length) add(field,Array.isArray(value) ? value.join(', ') : value);
     }
@@ -84,7 +84,7 @@ export function assembleContext({ book, chapter, doc, scope, render, maximum, ou
     add('Picture reference',chapter.art);
     add('Chapter outline',[chapter.summary,...(chapter.beats || [])].filter(Boolean).join('\n'));
     for (const s of scenes.slice(1)) if (s.meta) add('Scene details',JSON.stringify(s.meta));
-    for (const s of scenes) if (!s.stale) add('Scene '+(doc.scenes.indexOf(s)+1),s.summary);
+    for (const s of scenes) if (!s.stale && !s.continuityStale) add('Scene '+(doc.scenes.indexOf(s)+1),s.summary);
     for (const p of scenes.flatMap(s=>s.paragraphs)) {
       if (p.start >= end || p.end <= start) continue;
       if (p.meta) add('Paragraph context',JSON.stringify(p.meta));

@@ -605,9 +605,9 @@ html[data-editor-width="full"] .editor-foot {
 .card-manage { margin:8px 0; white-space:normal; text-align:left; }
 
 dialog.scene-dialog { width:min(760px,95vw); max-width:95vw; max-height:92dvh; }
-.scene-dialog .modal-body { display:grid; gap:14px; }
+.scene-dialog .modal-body { display:grid; grid-auto-rows:max-content; grid-template-columns:minmax(0,1fr); gap:14px; }
 .scene-dialog label { min-width:0; display:grid; gap:5px; font-size:13px; }
-.scene-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.scene-grid { display:grid; align-items:center; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
 .scene-dialog :is(input:not([type=checkbox]),select,textarea) { width:100%; min-width:0; padding:9px; font:inherit; }
 .scene-dialog details[open] { display:grid; gap:10px; }
 .scene-dialog summary { cursor:pointer; }
@@ -708,3 +708,21 @@ dialog.scene-dialog { width:min(760px,95vw); max-width:95vw; max-height:92dvh; }
 .panel-edge-tab.right { right: 0; border-right: 0; border-radius: 8px 0 0 8px; }
 .panel-edge-tab[hidden] { display: none; }
 .panel-divider.will-collapse { background: linear-gradient(90deg,transparent 30%,var(--bad) 30% 70%,transparent 70%); }
+
+#storyGraphSvg { cursor:grab; height:clamp(330px,55vh,650px); max-height:none; }
+#storyGraphSvg:active { cursor:grabbing; }
+#storyGraphSvg .sg-node:focus-visible rect { stroke:var(--gold); stroke-width:4px; }
+#graphConnect label { display:grid; gap:6px; margin:10px 0; }
+#graphConnect .modal-foot { flex-wrap:wrap; }
+#graphConnect :is(input,select) { width:100%; min-width:0; }
+#chapterDrop { margin:6px 12px; padding:10px; border:1px dashed var(--line); }
+.file-over { outline:2px dashed var(--gold); outline-offset:-3px; }
+#sceneSizes { max-height:145px; overflow:auto; }
+#sceneSizes .over-range, #sceneOpen.over-range { color:var(--bad); border-color:currentColor; }
+#sceneCuts .break-preview { white-space:pre-wrap; line-height:1.6; border-block:1px solid var(--line); padding:10px 0; }
+#sceneCuts .break-preview input { align-self:center; }
+
+.story-graph-bar .inline-label { white-space:nowrap; max-width:100%; }
+.story-graph-bar .inline-label select { width:auto; min-width:0; }
+#graphFocus { max-width:min(250px,55vw); }
+#graphConnect [hidden] { display:none; }

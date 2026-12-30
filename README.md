@@ -2,6 +2,15 @@
 
 A local writing studio for planning, drafting and revising long fiction. This edition builds on [Joshua Opel’s Inkwell](https://github.com/joshuaopel/inkwell) under the [MIT license](LICENSE). Open Home to configure models, write offline, import a manuscript or restore a database. Ollama is required only for local AI generation.
 
+## Try a scene edit
+
+1. Open a book. Drop UTF-8 text or Markdown files onto **Drop or choose chapter files** to create one chapter per file. Drop onto a chapter row or into the editor to append after confirmation.
+2. In **Story Bible → World & relationship graph**, drag the background to pan, scroll to zoom, or use **Fit all**. **Focus** isolates a card and its direct connections. Drag one card onto another to create a link or preview a merge into the destination. Select a card and use **Connect to…** for the same actions without dragging.
+3. In **Settings → Models by task**, choose a planner that supports tool calling (for example, your Qwen model) and a prose model that supports structured output (for example, Gemma). Both can use the same endpoint. The planner can list the manuscript, read a scene with neighboring words and look up Bible entries. Models without tool support use the existing JSON planning loop.
+4. In **Write → Scenes**, split at the cursor, merge with the previous scene, or preview **Auto-detect scene breaks**. Select only the breaks to keep. Scene boundaries live beside the manuscript. **Split chapter at cursor** previews a change to the chapter list instead.
+5. Highlight text before opening **Scenes** to lock it as a temporary edit target. The lock clears when the text changes. Adjust the 500–1,500 token range for this browser. A tilde marks estimates. **Count selected text** can use the optional server-side tokenizer configured by `INKWELL_TOKENIZER_URL`.
+6. Enter instructions, use **Plan edit**, review the brief and choose **Preview revision**. A preview covers one unambiguous excerpt inside one scene, even when the planner can see several scenes. The app tolerates typographic quote, dash and spacing differences. Only **Accept** changes prose. Reopen **Scenes** to check affected summaries and downstream continuity. Under **Scene and paragraph notes**, draft a fresh summary and review it before **Save notes**.
+
 ## Run the published Docker image
 
 Use [compose.registry.yaml](compose.registry.yaml) for a Docker Compose stack. Use [compose.yaml](compose.yaml) to build from the checkout. Choose one per data directory. The published image targets Linux on x86-64.

@@ -1,8 +1,8 @@
 // Estimates for English prose. Ollama reports exact token counts after a call.
 export const tasks = {
-  plan: 'Planning & outline',
+  plan: 'Planner & tools · Planning & outline',
   draft: 'Draft & continue',
-  refine: 'Rewrite & refine',
+  refine: 'Prose model · Rewrite & refine',
   review: 'Review & import',
 };
 
