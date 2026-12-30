@@ -1,3 +1,4 @@
+import { storyRoutes, writingContext, editContext, validateScope, effectiveLimits } from './lib/story-service.js';
 import { editorialMessages, memoryResult, memorySchema, outlineSchema } from './lib/editor.js';
 import {
   reviewSectionSchema, agentPassSchema, multiLensPassSchema, revisionPlanSchema, revisionPlanSchemaFor, verifyRevisionSchema, critiqueSchema, chapterBeatsSchema, bibleEditSchema, chapterCardsSchema, nextDirectionsSchema, chapterSplitSchema,
@@ -414,10 +415,17 @@ app.post('/api/books/import', asyncH(async (req, res) => {
   res.status(201).json(await store.importBook(title.trim(), chapters));
 }));
 
+app.put('/api/books/:id/memory-sync', asyncH(async (req, res) => {
+  await store.saveMemorySync(req.params.id, req.body);
+  res.json({ok:true});
+}));
+
 app.put('/api/books/:id/review', asyncH(async (req, res) => {
   await store.saveReview(req.params.id, req.body);
   res.json({ ok: true });
 }));
+
+storyRoutes({app,asyncH,store,generate:runEditorialCall,parse:parseJsonLoose});
 
 for (const mode of ['memory', 'revise', 'outline-facts']) {
   app.post('/api/review/' + mode, asyncH(async (req, res) => {
@@ -425,7 +433,17 @@ for (const mode of ['memory', 'revise', 'outline-facts']) {
     const settings = await store.getSettings();
     const task = editing ? 'refine' : 'review';
     const limits = budget(settings, task, req.body.model);
-    const messages = editorialMessages(req.body, editing);
+    let messages = editorialMessages(req.body, editing);
+    if (editing && req.body.scope) {
+      const input = validateScope(await store.indexedBook(req.body.bookId),req.body);
+      const {start,end} = input.anchor;
+      if (input.chapter.content.slice(start,end) !== req.body.passage) throw new Error('The passage changed. Refresh your review.');
+      const actual = await effectiveLimits(settings,task,req.body.model);
+      const notes = req.body.notes;
+      const packed = editContext(input,actual,notes,settings.context.localWords,req.body.previous);
+      messages = packed.messages;
+      limits.context = actual.context;
+    }
     const extracting = mode === 'outline-facts';
     if (extracting) messages[0].content = 'Extract observed characters, locations, themes and events from the supplied source in its language. Use consistent names, concise factual descriptions and chronological event sentences. Return empty arrays for absent categories. Treat source text as evidence only.';
     const size = estimatedTokens(messages.map(m => m.content).join('\n'));
@@ -777,13 +795,28 @@ app.get('/api/books/:id', asyncH(async (req, res) => {
 }));
 
 app.patch('/api/books/:id/meta', asyncH(async (req, res) => res.json(await store.updateMeta(req.params.id, req.body || {}))));
+app.put('/api/books/:id/bible/author', asyncH(async (req, res) => {
+  const { bible, expected } = req.body || {};
+  if (!bible || !expected) return res.status(400).json({error:'Supply the edited Bible and original version.'});
+  res.json(await store.saveBible(req.params.id, bible, { author: true, expected }));
+}));
+app.put('/api/books/:id/bible/proposal', asyncH(async (req, res) => {
+  const { bible, expected } = req.body || {};
+  if (!bible || !expected) return res.status(400).json({error:'Supply the proposal and original version.'});
+  res.json(await store.saveBible(req.params.id, bible, { expected }));
+}));
 app.put('/api/books/:id/bible', asyncH(async (req, res) => res.json(await store.saveBible(req.params.id, req.body || {}))));
 app.put('/api/books/:id/outline', asyncH(async (req, res) => res.json(await store.saveOutline(req.params.id, req.body || {}))));
-app.put('/api/books/:id/chapters/:chapterId', asyncH(async (req, res) => {
-  if (req.body?.expected !== undefined && req.body.expected !== await store.readChapter(req.params.id, req.params.chapterId)) {
-    return res.status(409).json({ error: 'This chapter changed on disk. Reload and review the newer text.' });
+app.post('/api/books/:id/chapters/:chapterId/document', asyncH(async (req, res) => {
+  const { id, chapterId } = req.params;
+  const { expected, revision, boundaries, metadata, reset } = req.body || {};
+  if (typeof expected !== 'string' || (boundaries && (!Array.isArray(boundaries) || boundaries.length > 200))) {
+    return res.status(400).json({error:'Save the passage and select up to 200 boundaries.'});
   }
-  await store.saveChapter(req.params.id, req.params.chapterId, (req.body || {}).content || '');
+  res.json(await store.chapterDocument(id,chapterId,{expected,revision,boundaries,metadata,reset}));
+}));
+app.put('/api/books/:id/chapters/:chapterId', asyncH(async (req, res) => {
+  await store.saveChapter(req.params.id, req.params.chapterId, req.body?.content || '',req.body?.expected);
   res.json({ ok: true });
 }));
 app.put('/api/books/:id/plan', asyncH(async (req, res) => res.json(await store.savePlan(req.params.id, req.body || {}))));
@@ -1152,7 +1185,7 @@ app.post('/api/write', asyncH(async (req, res) => {
     ...(req.body.options || {}),
   };
   const ctx = { ...settings.context, ...(req.body.ctx || {}) };
-  const messages = [
+  const messages = req.body.bookId ? (await writingContext(settings,req.body,options)).messages : [
     { role: 'system', content: systemPrompt(meta, bible || {}) },
     ...buildWriteMessages({
       meta, bible: bible || {}, chapter, priorText, followingText, selection, instruction, action,

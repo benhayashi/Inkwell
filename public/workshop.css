@@ -539,3 +539,84 @@ html[data-editor-width="full"] .editor-foot {
 #modelServers button { margin: 4px 6px 4px 0; }
 #goNetwork { margin-bottom: 10px; max-width: 100%; white-space: normal; }
 #networkModels { max-height: 12rem; overflow-y: auto; overflow-wrap: anywhere; margin: 8px 0; padding: 8px 12px 8px 28px; color:var(--ink); border:1px solid var(--line); border-radius:6px; font-size:13px; line-height:1.7; }
+
+/* Workspace widths are measured inside the navigation rail. */
+.shell { height:100dvh; grid-template-columns:76px minmax(0,1fr); }
+.shell .stack { grid-template-rows:auto minmax(0,1fr); }
+.shell .topbar { min-width:0; flex-wrap:wrap; height:auto; min-height:58px; gap:8px; padding-block:6px; overflow:visible; }
+.topbar .booktitle { min-width:0; flex:1 1 110px; }
+.topbar .panel-toggle, #menuBtn:not([hidden]) { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
+.panel-toggle[aria-expanded=true], #menuBtn[aria-expanded=true] { color:var(--gold); background:var(--wash); }
+#workspace { position:relative; grid-template-columns:var(--sidebar-width,0px) minmax(0,1fr) var(--context-width,0px); grid-template-rows:minmax(0,1fr); }
+#canvas { grid-column:2; grid-row:1; min-height:0; container-type:inline-size; }
+#view-write { grid-template-columns:minmax(0,1fr) var(--assistant-width,0px); }
+#workspace [data-panel=off], #workspace [data-panel=drawer]:not(.open), #aiFab, #ctxBtn { display:none; }
+#workspace [data-panel=dock] { position:static; visibility:visible; transform:none; width:auto; min-width:0; min-height:0; }
+#workspace [data-panel=drawer].open { display:flex; position:fixed; inset:0 0 0 auto; transform:none; width:min(395px,94vw); visibility:visible; border-radius:0; z-index:50; overflow-y:auto; }
+#workspace #sidebar[data-panel=drawer].open { inset:0 auto 0 0; width:min(325px,94vw); }
+#workspace [data-panel=dock] > .close-panel { display:none; }
+.close-panel { align-self:flex-end; flex:none; }
+.panel-divider { position:absolute; z-index:4; inset-block:0; width:10px; cursor:col-resize; touch-action:none; user-select:none; }
+.panel-divider:hover, .panel-divider:focus-visible, .panel-divider:active { background:linear-gradient(90deg,transparent 35%,var(--gold) 35% 65%,transparent 65%); }
+.shell.focus-mode #workspace, .shell.focus-mode #view-write { grid-template-columns:minmax(0,1fr); }
+.shell.focus-mode #canvas { grid-column:1; }
+#workspace .pane, #workspace .view, #workspace .pane-head > *, #workspace .card, #workspace .row > *, #workspace .chapter-head-row > * { min-width:0; }
+#workspace .pane-head, #workspace .head-actions, #workspace .chapter-head-row, #workspace .outline-title, #workspace .row, #workspace .bible-head { flex-wrap:wrap; }
+#workspace .pane-head, #workspace .entry, #workspace .card { overflow-wrap:anywhere; }
+#workspace .chapter-head-row input { flex:1 1 230px; }
+#workspace .editor-col { min-height:0; overflow:auto; }
+#workspace .editor { min-height:140px; }
+#workspace :is(.sidebar,.context,.aipanel) > * { flex-shrink:0; }
+#workspace :is(.sidebar,.context,.aipanel) { overflow-wrap:anywhere; }
+#workspace .aipanel .ai-tabs { display:flex; flex-wrap:wrap; }
+@container (max-width: 900px) {
+  .review-layout, #view-bible .entrylist, .libgrid, .refine-diff { grid-template-columns:minmax(0,1fr); }
+  .review-controls { position:static; }
+  .stats, .exportstats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .pane { padding:16px; }
+  .rel-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+}
+@container (max-width: 600px) {
+  .review-fields, .row3, .cardgrid { grid-template-columns:minmax(0,1fr); }
+  .pane-head, .exportrow { flex-direction:column; align-items:stretch; }
+  .pane-head .btn, .head-actions .btn { white-space:normal; }
+}
+@media(max-width:860px) {
+  .shell { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; }
+  .shell .topbar { min-height:46px; }
+  .topbar .brand-tag { display:none; }
+  .rail { overflow-x:auto; justify-content:flex-start; }
+  .railbtn { min-width:48px; }
+}
+
+.panel-divider::before { content:''; position:absolute; top:calc(50% - 19px); height:38px; left:3px; width:4px; border-inline:1px solid var(--ink-faint); opacity:.65; }
+#workspace .editor-foot { flex-wrap:wrap; height:auto; padding-block:8px; }
+#workspace .context .ctxhead, #workspace .context .row, #workspace .aipanel .row { flex-wrap:wrap; gap:6px; }
+#workspace .context select, #workspace .aipanel select { min-width:0; max-width:100%; }
+
+.canon-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr)); gap:12px; }
+.canon-tools select, .canon-tools #canonAliases { width:100%; display:block; margin-top:4px; padding:8px; color:var(--ink); background:var(--surface-input); border:1px solid var(--line); border-radius:7px; }
+#canonLocks { display:flex; flex-wrap:wrap; gap:8px 16px; margin:12px 0; }
+#canonLocks label { margin:0; }
+#canonLocks label:last-child { width:100%; }
+#canonPreview pre, .canon-choice span { white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.6 var(--sans); }
+.canon-choice { display:flex; gap:10px; align-items:baseline; padding:8px; border-bottom:1px solid var(--line); }
+.canon-choice input { flex:0 0 16px; width:16px; accent-color:var(--gold); }
+.card-manage { margin:8px 0; white-space:normal; text-align:left; }
+
+dialog.scene-dialog { width:min(760px,95vw); max-width:95vw; max-height:92dvh; }
+.scene-dialog .modal-body { display:grid; gap:14px; }
+.scene-dialog label { min-width:0; display:grid; gap:5px; font-size:13px; }
+.scene-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.scene-dialog :is(input:not([type=checkbox]),select,textarea) { width:100%; min-width:0; padding:9px; font:inherit; }
+.scene-dialog details[open] { display:grid; gap:10px; }
+.scene-dialog summary { cursor:pointer; }
+.scene-actions { display:flex; flex-wrap:wrap; align-items:end; gap:8px; }
+.scene-actions input[type=number] { max-width:105px; }
+.scene-dialog :is(p,pre) { margin:0; font-size:13px; overflow-wrap:anywhere; white-space:pre-wrap; }
+.scene-dialog pre { line-height:1.6; }
+#sceneCuts label { grid-template-columns:auto 1fr; padding-block:6px; }
+@media(max-width:600px) {
+  .scene-grid { grid-template-columns:minmax(0,1fr); }
+  .scene-dialog .modal-foot { flex-wrap:wrap; }
+}

@@ -1,3 +1,4 @@
+import { matchesName } from './canon.js';
 export function mergeOutlineFacts(result, facts, chapterTitle) {
   const lines = [];
   for (const key of ['characters','locations']) {
@@ -5,12 +6,13 @@ export function mergeOutlineFacts(result, facts, chapterTitle) {
     for (const item of facts[key]) {
       const name = item.name.trim();
       if (!name) continue;
-      let entry = entries.find(e => e.name?.trim().toLowerCase() === name.toLowerCase());
+      let entry = entries.find(e => matchesName(e,name));
       if (!entry) {
         entry = {name, description:''};
         entries.push(entry);
         lines.push(name);
       }
+      if (entry.locked || entry.locks?.includes('description')) continue;
       const detail = item.description.trim();
       if (detail && !(entry.description || '').split('\n').includes(detail)) {
         entry.description = [entry.description, detail].filter(Boolean).join('\n');

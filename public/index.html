@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="pageview.css" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖋️</text></svg>" />
-  <link rel="stylesheet" href="workshop.css?v=network2">
+  <link rel="stylesheet" href="workshop.css?v=scenes1">
 </head>
 <body>
 <a href="#canvas" class="skip-link visually-hidden">Skip to workspace</a>
@@ -42,7 +42,7 @@
 
     <!-- ========== TOP BAR ========== -->
     <header class="topbar">
-      <button class="iconbtn mobonly" id="menuBtn" title="Books &amp; chapters" aria-label="Books and chapters">☰</button>
+      <button class="iconbtn" id="menuBtn" title="Books &amp; chapters" aria-label="Books and chapters">☰</button>
       <div class="brand"><span class="brand-mark">I</span><span class="brand-name">Inkwell</span><span class="brand-tag">story studio</span></div>
       <input id="bookTitleInput" class="booktitle" placeholder="Untitled" hidden />
       <div class="seg" id="seg" hidden>
@@ -57,6 +57,8 @@
         <button type="button" class="activity-jump" id="activityText" title="Jump to active task"></button>
         <button type="button" class="iconbtn sm" id="activityStop" title="Stop running AI task" aria-label="Stop running AI task">✕</button>
       </div>
+      <button id="compassToggle" class="chipbtn panel-toggle" hidden>Compass</button>
+      <button id="studioToggle" class="chipbtn panel-toggle" hidden>Assistant</button>
       <div class="modelpill"><span class="health" id="health">●</span><span id="serverName"></span><select id="modelSelect" aria-label="Model and server"></select><button id="refreshModels" class="iconbtn" title="Refresh models" aria-label="Refresh models">↻</button></div>
       <button class="btn ghost sm" id="saveBook" title="Save current work (Ctrl or Cmd + S)" hidden>Save</button>
       <button class="btn ghost" id="exportBtn" hidden>Export</button>
@@ -205,6 +207,7 @@
             <div class="chapter-meta">
               <div class="chapter-head-row">
                 <input id="ed-chapter-title" class="chapter-title-input" placeholder="Chapter title" />
+                <button type="button" class="btn ghost sm" id="sceneOpen">Scenes</button>
                 <button type="button" class="btn ghost sm" id="writeReviewChapterBtn" title="Open Editorial Desk scoped to this chapter">🔍 Review chapter</button>
               </div>
               <div class="chapter-summary" id="ed-chapter-summary"></div>
@@ -218,7 +221,7 @@
               <button class="btn ghost sm" id="saveChapter">Save chapter</button>
             </div>
           </div>
-          <aside class="aipanel" aria-label="Writing assistant">
+          <aside id="assistant" class="aipanel" aria-label="Writing assistant">
             <div class="seg small ai-tabs" id="aiTabs" role="tablist" aria-label="Studio tools">
               <button type="button" role="tab" aria-selected="true" data-aitab="compose" class="on">Compose</button>
               <button type="button" role="tab" aria-selected="false" data-aitab="beats">Beats</button>
@@ -333,6 +336,32 @@
         <section class="view" id="view-bible" hidden>
           <div class="pane narrow">
             <div class="pane-head"><div><h1>Story bible</h1><div class="submeta">The single source of truth. Every generation is checked against this.</div></div></div>
+            <section class="card" id="memoryInbox">
+              <div class="bible-head"><h3>Memory updates</h3><button class="btn ghost sm" id="memorySyncNow">Refresh now</button></div>
+              <label class="setcheck"><input id="memoryAuto" type="checkbox"> Scan changed chapters automatically using the review model</label>
+              <p class="submeta" id="memorySyncReport" role="status"></p>
+              <div id="memoryProposals"></div>
+              <div class="backup-buttons">
+                <button class="btn primary sm" id="memoryAccept" disabled>Save selected facts</button>
+                <button class="btn ghost sm" id="memoryIgnore" disabled>Dismiss remaining</button>
+              </div>
+            </section>
+            <section class="card canon-tools">
+              <div class="bible-head"><h3>Card controls</h3><button class="btn ghost sm" id="mergeUndo" hidden>Undo merge</button></div>
+              <p class="submeta">Choose a card to keep. Merged names become aliases. Locks protect your facts from AI updates.</p>
+              <div class="canon-grid">
+                <label>Card type<select id="canonKind"><option value="characters">Characters</option><option value="locations">Locations</option><option value="themeLinks">Themes &amp; context cards</option></select></label>
+                <label>Keep<select id="canonKeep"></select></label>
+                <label>Merge into this card<select id="canonFrom"></select></label>
+              </div>
+              <div id="canonLocks"></div>
+              <div class="backup-buttons">
+                <button type="button" class="btn gold-ghost sm" id="canonSave">Save protections</button>
+                <button type="button" class="btn ghost sm" id="canonMerge">Preview merge</button>
+              </div>
+              <div id="canonPreview" hidden><pre></pre><button class="btn primary sm" id="canonApply">Merge and save</button></div>
+              <p role="status" id="canonMessage"></p>
+            </section>
             <section class="card bible-ai-card" aria-label="AI Story Bible assistant">
               <div class="bible-head">
                 <div>
@@ -624,6 +653,8 @@
         <div class="ctxcard">
           <div class="ctxhead tight"><span class="side-label">Memory snapshot</span><span class="submeta" id="memWhen">—</span></div>
           <div class="memlist" id="memList"></div>
+          <p class="submeta" id="memorySyncStatus" role="status"></p>
+          <button type="button" class="chipbtn" id="memoryJump">Open memory</button>
         </div>
 
         <div class="ctxcard">
@@ -1034,6 +1065,6 @@
 </dialog>
 
 <script src="vendor/jszip.min.js"></script>
-<script type="module" src="app.js?v=network2"></script>
+<script type="module" src="app.js?v=scenes1"></script>
 </body>
 </html>

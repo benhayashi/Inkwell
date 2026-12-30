@@ -1,3 +1,8 @@
+import { setupScenes } from './scene-editor.js';
+import { setupMemory } from './memory-sync.js';
+import { proposal, identifyCards, matchesName } from './canon.js';
+import { setupCardControls } from './bible-merge.js';
+import { setupPanels } from './panels.js';
 import { mergeOutlineFacts } from './outline-facts.js';
 import { detectActiveEntities, isSceneBreakLine, splitIntoSceneBlocks } from './chunker.js';
 import {
@@ -255,6 +260,7 @@ async function refreshProvider() {
     if (problems.length) toast(problems.join(' · '), 'err');
     else if (state.providerReady) toast('Found ' + models.length + ' models.', 'ok');
     state.providerReady = true;
+    if (state.book) memorySync.schedule();
   } catch (e) {
     if (request !== discovery) return;
     state.networkServer = null;
@@ -990,6 +996,7 @@ function go(view) {
 
   if (view === 'home') renderLibrary();
   if (view === 'outline') renderOutline();
+  if (hasBook && view === 'outline') memorySync.schedule();
   if (view === 'write') renderWrite();
   if (view === 'bible') renderBible();
   if (view === 'notes') $('notesPad').value = state.book?.notes || '';
@@ -1001,30 +1008,8 @@ function go(view) {
 // ---------- mobile drawers ----------
 // On a phone the sidebar, the interview panel and the AI panel slide in over
 // the canvas instead of sitting beside it.
-function openDrawer(which) {
-  const el = $(which);
-  const already = el.classList.contains('open');
-  closeDrawers();
-  if (already) return;
-  el.hidden = false;
-  el.classList.add('open');
-  if (which === 'context') {
-    $('ctxBtn').setAttribute('aria-expanded', 'true');
-    const target = $('resumeBtn').hidden ? $('startInterviewBtn') : $('resumeBtn');
-    target.focus({ preventScroll: true });
-  }
-  document.body.classList.add('drawered');
-  $('scrim').hidden = false;
-}
-
-function closeDrawers() {
-  $('ctxBtn').setAttribute('aria-expanded', 'false');
-  if ($('context').contains(document.activeElement)) $('ctxBtn').focus();
-  ['sidebar', 'context'].forEach((id) => $(id).classList.remove('open'));
-  document.querySelector('.aipanel')?.classList.remove('open');
-  document.body.classList.remove('drawered');
-  $('scrim').hidden = true;
-}
+let panels;
+function closeDrawers() { panels.close(); }
 
 // ============================================================
 //  LIBRARY / BOOK
@@ -1067,6 +1052,8 @@ async function openBook(id) {
     setActivity(null);
   }
   state.book = await api('/books/' + id);
+  persistedBible.set(state.book, structuredClone(state.book.bible));
+  for (const ch of chapters()) lastChapterSource.set(ch,ch.content);
   $('factPreview').hidden = true; $('factStatus').textContent = '';
   if (previousId !== id) $('answerInput').value = '';
   $('skipQBtn').disabled = $('askThisBtn').disabled = $('startInterviewBtn').disabled = false;
@@ -1456,6 +1443,7 @@ function renderMemory() {
 
   // Say something true about the running summary rather than "just now".
   const { written, folded } = memoryCoverage();
+  memorySync?.render();
   setMemoryStatus(
     !written ? 'nothing written yet'
       : folded >= written ? `${written} chapter${written === 1 ? '' : 's'} folded in`
@@ -1572,7 +1560,7 @@ async function sendAnswer() {
 // entries (and any edits) and adding only genuinely new ones.
 function mergeByName(existing = [], generated = []) {
   const out = existing.map((e) => ({ ...e }));
-  const have = new Set(out.map((e) => (e.name || '').trim().toLowerCase()).filter(Boolean));
+  const have = new Set(out.flatMap(e => [e.name,...(e.aliases || [])]).map(n => (n || '').trim().toLowerCase()).filter(Boolean));
   for (const g of generated) {
     const k = (g.name || '').trim().toLowerCase();
     if (k && !have.has(k)) { out.push(g); have.add(k); }
@@ -1714,6 +1702,8 @@ async function acceptRefine() {
     const m = state.book.meta;
     await api(`/books/${m.id}/outline`, { method: 'PUT', body: { acts: r.acts, chapters: newChs } });
     state.book = await api('/books/' + m.id);
+  persistedBible.set(state.book, structuredClone(state.book.bible));
+  for (const ch of chapters()) lastChapterSource.set(ch,ch.content);
     if (!chapters().some((c) => c.id === state.chapterId)) state.chapterId = chapters()[0]?.id || null;
     autoLayout(); saveOutlineDebounced();
     renderChapterRail(); renderQuote(); renderContext(); renderOutline();
@@ -1782,9 +1772,11 @@ async function buildOutline({ rebuild = false, btn = $('buildOutlineBtn') } = {}
 
     await api(`/books/${m.id}/meta`, { method: 'PATCH', body: { synopsis: outline.synopsis || '', outlineBuiltAnswers: answers.length } });
     await api(`/books/${m.id}/outline`, { method: 'PUT', body: { acts: newActs, chapters: newChs } });
-    await api(`/books/${m.id}/bible`, { method: 'PUT', body: mergedBible });
+    await persistBible(state.book, proposal(state.book.bible, mergedBible).apply(), false);
 
     state.book = await api('/books/' + m.id);
+  persistedBible.set(state.book, structuredClone(state.book.bible));
+  for (const ch of chapters()) lastChapterSource.set(ch,ch.content);
     state.chapterId = chapters()[0]?.id || null;
     autoLayout(); saveOutlineDebounced();
     renderChapterRail(); renderQuote(); renderContext(); renderOutline();
@@ -1861,9 +1853,11 @@ async function buildSpreadPlan({ rebuild, btn, answers, again }) {
 
     await api(`/books/${m.id}/meta`, { method: 'PATCH', body: { synopsis: plan.synopsis || '', outlineBuiltAnswers: answers.length } });
     await api(`/books/${m.id}/outline`, { method: 'PUT', body: { acts: newActs, chapters: newChs } });
-    await api(`/books/${m.id}/bible`, { method: 'PUT', body: mergedBible });
+    await persistBible(state.book, proposal(state.book.bible, mergedBible).apply(), false);
 
     state.book = await api('/books/' + m.id);
+  persistedBible.set(state.book, structuredClone(state.book.bible));
+  for (const ch of chapters()) lastChapterSource.set(ch,ch.content);
 
     // The plan already contains the words for each spread, so write them in
     // rather than leaving fourteen blank pages the author has to fill twice.
@@ -1876,6 +1870,8 @@ async function buildSpreadPlan({ rebuild, btn, answers, again }) {
     }
 
     state.book = await api('/books/' + m.id);
+  persistedBible.set(state.book, structuredClone(state.book.bible));
+  for (const ch of chapters()) lastChapterSource.set(ch,ch.content);
     state.chapterId = chapters()[0]?.id || null;
     autoLayout(); saveOutlineDebounced();
     renderChapterRail(); renderQuote(); renderContext(); renderOutline();
@@ -2312,6 +2308,7 @@ function toggleFocusMode(force) {
   if (next && state.view !== 'write') return;
   state.focusMode = next;
   document.querySelector('.shell').classList.toggle('focus-mode', next);
+  panels.close();
   $('exitFocusBtn').hidden = !next;
   if (next) $('editor').focus();
 }
@@ -2337,6 +2334,7 @@ function updateWordcount() { $('wordcount').textContent = nf(wc($('editor').valu
 
 // Capture edits while the editor still belongs to this chapter. Each chapter
 // has its own timer so typing in the next one cannot cancel this save.
+const lastChapterSource = new WeakMap();
 const pendingEdits = new Map();
 const bookWrites = new WeakMap();
 function queueField(book, field, delay) {
@@ -2391,10 +2389,12 @@ function saveChapterDebounced() {
 
 async function saveChapter(book, ch) {
   const { title, content } = ch;
+  const expected = lastChapterSource.get(ch);
   try {
     await api('/books/' + book.meta.id + '/chapters/' + ch.id, {
-      method: 'PUT', body: { content },
+      method: 'PUT', body: { content, expected },
     });
+    lastChapterSource.set(ch,content);
     await api('/books/' + book.meta.id + '/outline', {
       method: 'PUT', body: { acts: book.outline.acts, chapters: book.outline.chapters.map(stripContent) },
     });
@@ -2402,6 +2402,7 @@ async function saveChapter(book, ch) {
     if (ch === currentChapter() && title === ch.title && content === ch.content) {
       $('saveState').textContent = 'saved ✓';
     }
+    memorySync.schedule();
     renderChapterRail();
     if (state.view === 'pages') renderPages();
   } catch {
@@ -2415,6 +2416,8 @@ async function addChapter() {
   list.push({ title: `${unit('Chapter')} ${list.length + 1}`, summary: '', beats: [], actId: acts()[0]?.id, x: null, y: null });
   await api(`/books/${state.book.meta.id}/outline`, { method: 'PUT', body: { acts: acts(), chapters: list } });
   state.book = await api('/books/' + state.book.meta.id);
+  persistedBible.set(state.book, structuredClone(state.book.bible));
+  for (const ch of chapters()) lastChapterSource.set(ch,ch.content);
   state.chapterId = chapters().at(-1).id;
   autoLayout(); saveOutlineDebounced();
   renderChapterRail();
@@ -2474,8 +2477,9 @@ async function foldChapter(ch, { force = false } = {}) {
     if (!data.summary) throw new Error('empty summary');
 
     // Re-read the bible first: the author may have edited it while this ran.
-    state.book.bible = { ...state.book.bible, runningSummary: data.summary };
-    await api(`/books/${state.book.meta.id}/bible`, { method: 'PUT', body: state.book.bible });
+    if (state.view === 'bible') return false;
+    await persistBible(book, { ...book.bible, runningSummary: data.summary }, false);
+    if (state.book !== book) return false;
 
     ch.summarizedWords = wc(ch.content);
     await api(`/books/${state.book.meta.id}/outline`, {
@@ -2572,13 +2576,17 @@ async function runAI(action) {
     const r = await fetch('/api/write', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: currentAbort.signal,
       body: JSON.stringify({
-        model: state.model, meta: state.book.meta, bible: state.book.bible,
-        chapter: { title: ch.title, summary: ch.summary, beats: ch.beats, beatDone: ch.beatDone },
+        model: state.model, meta: state.book.meta, bible: state.book.bible, bookId,
+        chapter: { title: ch.title, summary: ch.summary, beats: ch.beats, beatDone: ch.beatDone, art:ch.art },
         priorText, followingText, selection, instruction, action, notes, previousAttempt,
         memoryDigest: radar.memoryDigest,
         pinnedEntities: ch.pinnedEntities || [],
         chapterId: ch.id,
-        outlineChapters: chapters().map((c) => ({ id: c.id, title: c.title })),
+        outlineChapters: chapters().map((c,i) => {
+          const at = chapters().indexOf(ch);
+          const content = i === at-1 ? c.content?.slice(-15000) : i === at+1 ? c.content?.slice(0,15000) : undefined;
+          return { id:c.id, title:c.title, summary:c.summary, content };
+        }),
       }),
     });
     if (!r.ok) throw new Error(await r.text());
@@ -2624,7 +2632,7 @@ async function runAI(action) {
 
 const labelFor = (a) => ({ continue: 'Continuation', rewrite: 'Rewrite', expand: 'Expansion', describe: 'Description', revise: 'Revision (your notes applied)' }[a] || 'Suggestion');
 
-function openSuggestion() { $('suggestion').hidden = false; $('sug-again').hidden = true; }
+function openSuggestion() { $('sug-retry').hidden = false; $('suggestion').hidden = false; $('sug-again').hidden = true; }
 function closeSuggestion() { $('suggestion').hidden = true; state.lastSuggestion = null; }
 
 function renderSuggestion(action, text, selection) {
@@ -3196,6 +3204,8 @@ function wireOrganizeModal() {
         body: { content: parts[0].content },
       });
       state.book = await api('/books/' + bookId);
+  persistedBible.set(state.book, structuredClone(state.book.bible));
+  for (const ch of chapters()) lastChapterSource.set(ch,ch.content);
       state.chapterId = orig.id;
       autoLayout();
       saveOutlineDebounced();
@@ -3283,6 +3293,8 @@ function wireOrganizeModal() {
         body: { acts: acts(), chapters: nextList },
       });
       state.book = await api('/books/' + bookId);
+  persistedBible.set(state.book, structuredClone(state.book.bible));
+  for (const ch of chapters()) lastChapterSource.set(ch,ch.content);
       state.chapterId = target.id;
       autoLayout();
       saveOutlineDebounced();
@@ -3371,8 +3383,8 @@ function wireOutlineFacts() {
     for (const cand of candidates) {
       if (cand.included) mergeOutlineFacts(result, cand.facts, cand.chTitle);
     }
-    await api('/books/' + book.meta.id + '/bible', { method: 'PUT', body: result });
-    book.bible = result; preview.hidden = true; pending = null;
+    const changes = proposal(book.bible, result);
+    await persistBible(book, changes.apply(), false); preview.hidden = true; pending = null;
     status.textContent = 'Story bible updated.'; renderContext();
   };
 }
@@ -3498,7 +3510,7 @@ function renderStoryGraph() {
         state.book.bible.graphLayout ||= {};
         state.book.bible.graphLayout[node.id] = { x: node.x, y: node.y };
         renderStoryGraph();
-        api(`/books/${state.book.meta.id}/bible`, { method: 'PUT', body: state.book.bible }).catch(() => {});
+        persistBible(state.book, state.book.bible).catch(e => toast(e.message,'err'));
       } else {
         graphSelectedNodeId = node.id;
         renderStoryGraph();
@@ -3514,12 +3526,22 @@ function renderStoryGraph() {
     const strong = document.createElement('strong');
     strong.textContent = `${sel.name} · ${sel.subtitle}`;
     info.append(strong, document.createTextNode(sel.detail || 'No extra details yet.'));
+    const group = {character:'characters',location:'locations',theme:'themeLinks'}[sel.kind];
+    const index = state.book.bible[group]?.findIndex(c => c.id === sel.id);
+    if (index >= 0) {
+      const button = document.createElement('button');
+      button.className = 'chipbtn';
+      button.textContent = 'Merge or protect this card';
+      button.onclick = () => { state.book.bible = collectBible(); cardTools.select(group,index); };
+      info.append(button);
+    }
     info.hidden = false;
   }
 }
 
+let cardTools, memorySync;
 function renderBible() {
-  const b = state.book.bible;
+  const b = identifyCards(state.book.bible);
   populateBibleChapterPickers();
   renderEntries('charList', b.characters || [], 'character');
   renderEntries('locList', b.locations || [], 'location');
@@ -3532,6 +3554,19 @@ function renderBible() {
   $('bi-visual').value = b.visualStyle || '';
   $('bi-palette').value = (b.palette || []).join(', ');
   $('bi-refrain').value = b.refrain || '';
+  cardTools.open();
+  memorySync.render();
+  for (const [list, group] of [['charList','characters'],['locList','locations'],['themeLinkList','themeLinks']]) {
+    for (const entry of els('#'+list+' .entry')) {
+      const card = b[group][+entry.dataset.i];
+      const manage = document.createElement('button');
+      manage.className = 'chipbtn card-manage';
+      manage.textContent = (card.locked ? 'Locked' : card.locks?.length ? card.locks.length + ' protected' : 'Merge / lock') +
+        (card.aliases?.length ? ' · '+card.aliases.join(', ') : '');
+      manage.onclick = () => { state.book.bible = collectBible(); cardTools.select(group,+entry.dataset.i); };
+      entry.append(manage);
+    }
+  }
   renderStoryGraph();
   applyKindChrome();
 
@@ -3732,10 +3767,19 @@ function collectBible() {
     refrain: $('bi-refrain').value.trim(),
   };
 }
+const persistedBible = new WeakMap();
+async function persistBible(book, bible, author = true) {
+  const saved = await api('/books/' + book.meta.id + '/bible/' + (author ? 'author' : 'proposal'), {
+    method: 'PUT', body: { bible, expected: persistedBible.get(book) || book.bible },
+  });
+  persistedBible.set(book,structuredClone(saved));
+  book.bible = saved;
+}
 async function saveBible() {
-  const bible = collectBible();
-  await api('/books/' + state.book.meta.id + '/bible', { method: 'PUT', body: bible });
-  state.book.bible = bible;
+  const bible = identifyCards(collectBible());
+  if (JSON.stringify(bible) !== JSON.stringify(persistedBible.get(state.book))) await persistBible(state.book, bible);
+  cardTools.open();
+  memorySync.render();
   renderStoryGraph();
   renderQuote(); renderContext();
   toast('Bible saved.', 'ok');
@@ -3816,26 +3860,25 @@ function wireBibleAi() {
   };
 
   const showPreview = (summary, nextBible, beforeBible) => {
-    pending = { book: state.book, bible: nextBible, before: JSON.stringify(beforeBible) };
-    summaryEl.textContent = summary;
-    const rows = summarizeBibleDiff(beforeBible, nextBible);
+    const draft = proposal(beforeBible,nextBible);
+    pending = { book: state.book, draft, before: JSON.stringify(beforeBible) };
+    summaryEl.textContent = summary + ' Existing facts require selection. ' + draft.blocked.length + ' protected or ambiguous updates skipped.';
     diffEl.replaceChildren();
-    if (!rows.length) {
-      const p = document.createElement('div');
-      p.className = 'bible-diff-row';
-      p.textContent = 'No field differences detected (or entries were reorganized).';
-      diffEl.append(p);
-    } else {
-      for (const r of rows) {
-        const div = document.createElement('div');
-        div.className = 'bible-diff-row';
-        const lead = r.slice(0, 1);
-        const b = document.createElement('b');
-        b.textContent = lead + ' ';
-        div.append(b, document.createTextNode(r.slice(2)));
-        diffEl.append(div);
-      }
+    for (const change of draft.changes) {
+      const label = document.createElement('label');
+      label.className = 'canon-choice';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = change.selected;
+      check.onchange = () => { change.selected = check.checked; };
+      const text = document.createElement('span');
+      const display = v => typeof v === 'string' ? v : JSON.stringify(v);
+      text.textContent = change.label + '\n' + (change.previous ? display(change.previous)+' → ' : '') + display(change.value);
+      label.append(check,text);
+      diffEl.append(label);
     }
+    if (!draft.changes.length) diffEl.textContent = 'No eligible changes.';
+    $('bibleAiApply').disabled = !draft.changes.length;
     preview.hidden = false;
   };
 
@@ -3846,8 +3889,10 @@ function wireBibleAi() {
       preview.hidden = true;
       return;
     }
-    await api('/books/' + state.book.meta.id + '/bible', { method: 'PUT', body: pending.bible });
-    state.book.bible = pending.bible;
+    if (pending.before !== JSON.stringify(collectBible())) return toast('The Bible changed. Regenerate the preview.', 'err');
+    try { await persistBible(pending.book, pending.draft.apply(), false); }
+    catch (error) { status.textContent = error.message; return; }
+    if (state.book !== pending.book) return;
     pending = null;
     preview.hidden = true;
     renderBible();
@@ -3861,7 +3906,7 @@ function wireBibleAi() {
     if (!instruction.trim()) return toast('Enter instructions for updating the Story Bible.', 'err');
     const book = state.book;
     if (!book) return;
-    const current = collectBible();
+    const current = identifyCards(collectBible());
     ctl = new AbortController();
     preview.hidden = true;
     setBusy(true, 'Updating Story Bible…');
@@ -3914,7 +3959,7 @@ function wireBibleAi() {
     const limits = budget(state.settings, 'review', state.model);
     const size = Math.min(state.settings.chunkTokens || 3000, Math.max(128, limits.context - limits.output - 1200));
     if (!limits.model) return toast('Choose a local Ollama model first.', 'err');
-    const current = collectBible();
+    const current = identifyCards(collectBible());
     const next = structuredClone(current);
     const targets = onlyChId ? chapters().filter(c => c.id === onlyChId) : chapters();
     ctl = new AbortController();
@@ -3955,7 +4000,7 @@ function wireBibleAi() {
     const limits = budget(state.settings, 'review', state.model);
     const size = Math.min(state.settings.chunkTokens || 3000, Math.max(128, limits.context - limits.output - 1400));
     if (!limits.model) return toast('Choose a local Ollama model first.', 'err');
-    const current = collectBible();
+    const current = identifyCards(collectBible());
     let next = structuredClone(current);
     const scopeId = onlyChId || $('bibleExtractScope')?.value || '';
     const targets = scopeId ? chapters().filter((c) => c.id === scopeId) : chapters();
@@ -4107,7 +4152,29 @@ const doExport = async () => { await flushEdits(); window.location = '/api/books
 //  WIRING
 // ============================================================
 function wire() {
+  setupScenes({ state, api, currentChapter, flush:flushEdits, toast,
+    suggest({source, bookId, chapterId, selStart, selEnd, text, anchor}) {
+      if (bookId !== state.book.meta.id || chapterId !== state.chapterId || source !== $('editor').value) {
+        throw new Error('The original chapter changed. Reopen Scenes.');
+      }
+      const selection = source.slice(selStart,selEnd);
+      state.lastSuggestion = {source, bookId, chapterId, action:'rewrite', text, selection, selStart, selEnd, anchor};
+      openSuggestion();
+      $('sug-retry').hidden = true;
+      renderSuggestion('rewrite', text, selection);
+      $('sug-label').textContent = 'Scene revision · review changes';
+    },
+  });
   profiles = setupProfiles({ api, state, currentChapter, toast, flush: flushEdits });
+  cardTools = setupCardControls({
+    state, collect: collectBible, persist: persistBible, toast,
+    refresh() { renderBible(); renderContext(); }
+  });
+  memorySync = setupMemory({
+    state, api, split: sections, persist: persistBible, flush: flushEdits, go, collect: collectBible,
+    busy: () => !!activeTask || folding || review?.busy(),
+    refresh() { renderBible(); renderContext(); },
+  });
   const bibleAi = wireBibleAi();
   $('activityText').onclick = () => { if (activeTask?.view) go(activeTask.view); };
   $('activityStop').onclick = () => activeTask?.stop?.();
@@ -4140,14 +4207,13 @@ function wire() {
   review = setupReview({
     api, state, toast, flush: flushEdits,
     onTask: setActivity,
+    onChapterSaved(ch) { lastChapterSource.set(ch,ch.content); memorySync.schedule(); },
     edit(id, part) {
       state.chapterId = id;
       go('write');
       if (!part) return;
       const editor = $('editor');
-      if (window.matchMedia('(max-width: 900px)').matches) {
-        if (!document.querySelector('.aipanel').classList.contains('open')) $('aiFab').click();
-      }
+      if ($('studioToggle').getAttribute('aria-expanded') !== 'true') $('studioToggle').click();
       switchAiTab('compose');
       const full = editor.value;
       const clampedStart = Math.max(0, Math.min(part.start ?? 0, full.length));
@@ -4433,15 +4499,9 @@ function wire() {
   };
 
   // mobile drawers
-  $('menuBtn').onclick = () => openDrawer('sidebar');
-  $('ctxBtn').onclick = () => openDrawer('context');
-  $('aiFab').onclick = () => {
-    const p = document.querySelector('.aipanel');
-    const open = p.classList.toggle('open');
-    document.body.classList.toggle('drawered', open);
-    $('scrim').hidden = !open;
-  };
-  $('scrim').onclick = closeDrawers;
+  panels = setupPanels();
+  $('ctxBtn').onclick = () => $('compassToggle').click();
+  $('aiFab').onclick = () => $('studioToggle').click();
 
   $('chapterList').onclick = (e) => {
     const row = e.target.closest('[data-ch]');
@@ -4687,7 +4747,7 @@ function wire() {
   $('graphAutoLayout').onclick = async () => {
     delete state.book.bible.graphLayout;
     renderStoryGraph();
-    await api(`/books/${state.book.meta.id}/bible`, { method: 'PUT', body: state.book.bible }).catch(() => {});
+    await persistBible(state.book, state.book.bible).catch(e => toast(e.message,'err'));
     toast('Graph layout reset.', 'ok');
   };
   $('graphFilters').onclick = (e) => {

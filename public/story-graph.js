@@ -1,3 +1,4 @@
+import { matchesName } from './canon.js';
 // Pure shared module for rich Story Context Cards (characters, locations,
 // customizable theme links & world cards), per-chapter timeline evolution,
 // interactive SVG graph layout, machine-readable model context compilation,
@@ -220,7 +221,8 @@ export function buildStoryGraphModel(book, chapterId = '') {
     const finalNode = { ...node, x: hasSaved ? +pos.x : node.x, y: hasSaved ? +pos.y : node.y };
     nodes.push(finalNode);
     const key = normKey(node.name);
-    if (!byName.has(key)) byName.set(key, finalNode);
+    byName.set(key,finalNode);
+    for (const alias of node.aliases || []) if (!byName.has(normKey(alias))) byName.set(normKey(alias), finalNode);
     return finalNode;
   };
 
@@ -251,10 +253,10 @@ export function buildStoryGraphModel(book, chapterId = '') {
     const row = Math.floor(i / cols);
     const subtitleParts = [c.role, c.effectiveAge && `age ${c.effectiveAge}`].filter(Boolean);
     addNode({
-      id: slugifyId('char', c.name, i),
+      id: c.id || slugifyId('char', c.name, i),
       kind: 'character',
       index: i,
-      name: c.name,
+      name: c.name, aliases: c.aliases,
       subtitle: subtitleParts.join(' · ') || 'character',
       color: 'violet',
       detail: [
@@ -275,10 +277,10 @@ export function buildStoryGraphModel(book, chapterId = '') {
     const col = i % cols;
     const row = Math.floor(i / cols);
     addNode({
-      id: slugifyId('loc', l.name, i),
+      id: l.id || slugifyId('loc', l.name, i),
       kind: 'location',
       index: i,
-      name: l.name,
+      name: l.name, aliases: l.aliases,
       subtitle: [l.type, l.effectiveStatus].filter(Boolean).join(' · ') || 'location',
       color: 'teal',
       detail: [
@@ -363,13 +365,13 @@ export function compileMachineContext(book, chapterId = '', { localText = '', pi
 
   for (const c of resolved.characters) {
     const k = normKey(c.name);
-    if (useAll || pinnedSet.has(k) || entityAppearsIn(c.name, haystack, 3)) {
+    if (useAll || (c.aliases || []).some(alias => pinnedSet.has(normKey(alias)) || entityAppearsIn(alias, haystack, 3)) || pinnedSet.has(k) || entityAppearsIn(c.name, haystack, 3)) {
       activeCharNames.add(k);
     }
   }
   for (const l of resolved.locations) {
     const k = normKey(l.name);
-    if (useAll || pinnedSet.has(k) || entityAppearsIn(l.name, haystack, 4)) {
+    if (useAll || (l.aliases || []).some(alias => pinnedSet.has(normKey(alias)) || entityAppearsIn(alias, haystack, 3)) || pinnedSet.has(k) || entityAppearsIn(l.name, haystack, 4)) {
       activeLocNames.add(k);
     }
   }
@@ -482,7 +484,7 @@ export function mergeChapterCards(bible = {}, extracted = {}, chapterId = '', _c
   for (const raw of extracted.characters || []) {
     const name = String(raw?.name || '').trim();
     if (!name) continue;
-    let entry = next.characters.find((c) => normKey(c?.name) === normKey(name));
+    let entry = next.characters.find((c) => matchesName(c,name));
     if (!entry) {
       entry = {
         name,
@@ -554,7 +556,7 @@ export function mergeChapterCards(bible = {}, extracted = {}, chapterId = '', _c
   for (const raw of extracted.locations || []) {
     const name = String(raw?.name || '').trim();
     if (!name) continue;
-    let entry = next.locations.find((l) => normKey(l?.name) === normKey(name));
+    let entry = next.locations.find((l) => matchesName(l,name));
     if (!entry) {
       entry = {
         name,
@@ -604,7 +606,7 @@ export function mergeChapterCards(bible = {}, extracted = {}, chapterId = '', _c
   for (const raw of extracted.themeLinks || []) {
     const name = String(raw?.name || '').trim();
     if (!name) continue;
-    let entry = next.themeLinks.find((t) => normKey(t?.name) === normKey(name));
+    let entry = next.themeLinks.find((t) => matchesName(t,name));
     if (!entry) {
       const cat = String(raw.category || 'Theme').trim() || 'Theme';
       const color = CARD_COLORS[next.themeLinks.length % CARD_COLORS.length];

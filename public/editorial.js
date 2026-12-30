@@ -1,3 +1,4 @@
+import { textKey } from './document-model.js';
 import { estimatedTokens } from './budget.js';
 import {
   chunkNeedsTargetedRewrite,
@@ -950,7 +951,9 @@ export async function prepareRevisions({
           'Next passage: ' + clip(nextSlice, room * 0.1),
         ].join('\n');
         progress('Revising', ch, i, parts.length);
-        let { text } = await request('revise', { model: b.model, passage, context, notes: sectionNotes });
+        const scopeArgs = { bookId: book.meta?.id, chapterId:ch.id, source:textKey(ch.content),
+          scope:{type:'span', start,end}, previous:previous.slice(-3500) };
+        let { text } = await request('revise', { model: b.model, passage, context, notes: sectionNotes, ...scopeArgs });
         let verification;
         if (verify) {
           progress('Verifying', ch, i, parts.length);
@@ -970,7 +973,8 @@ export async function prepareRevisions({
               model: b.model,
               passage,
               context: repairContext,
-              notes: sectionNotes,
+              ...scopeArgs,
+              notes: (sectionNotes + "\nRepair: " + check.repairNote).slice(0,2000),
             });
             text = repaired.text;
             verification = { status: 'repaired', note: check.repairNote, issues: check.issues || [] };

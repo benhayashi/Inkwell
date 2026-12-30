@@ -65,6 +65,15 @@ test('portable library round trip preserves notes, review and chapters, omits ke
   const meta = await store.importBook('Fog', [{ title: 'Harbor', content: 'The boat sailed.', summary: 'Departure', beats: [] }]);
   await store.saveNotes(meta.id, 'Draft notes');
   await store.saveReview(meta.id, { brief: 'Check time.' });
+  const chapter = (await store.getBook(meta.id)).outline.chapters[0];
+  const doc = await store.chapterDocument(meta.id,chapter.id,{boundaries:[{offset:9}]});
+  const annotated = await store.chapterDocument(meta.id,chapter.id,{
+    expected:chapter.content,revision:doc.hash,
+    metadata:{id:doc.scenes[1].id,pov:'Helm',summary:'Departure.'},
+  });
+  await assert.rejects(store.saveChapter(meta.id,chapter.id,'replacement','stale'));
+  await assert.rejects(store.chapterDocument(meta.id,chapter.id,{expected:'stale'}));
+  await store.saveMemorySync(meta.id,{auto:false,chapters:{}});
   const prior = await store.getBook(meta.id);
   const sqlite = await backup(false, undefined, true);
   const one = await backup(false, meta.id, true);
@@ -84,6 +93,7 @@ test('portable library round trip preserves notes, review and chapters, omits ke
   assert.equal((await store.listBooks()).length, 0);
   await restore(full);
   assert.deepEqual(await store.getBook(meta.id), prior);
+  assert.deepEqual(await store.chapterDocument(meta.id,chapter.id),annotated);
   assert.equal((await store.getSettings()).cloud.apiKey, '');
   await restore(prefs);
   await restore(prefsOnly);

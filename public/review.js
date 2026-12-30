@@ -63,7 +63,7 @@ export function storyContext(book, reports, position, tokens) {
   ].filter(Boolean).join('\n');
 }
 
-export function setupReview({ state, api, flush, edit, toast, onTask }) {
+export function setupReview({ state, api, flush, edit, toast, onTask, onChapterSaved }) {
   let operation;
   let deskFilter = 'all';
   let showResolved = false;
@@ -359,6 +359,7 @@ export function setupReview({ state, api, flush, edit, toast, onTask }) {
       await save(book);
       await api('/books/' + book.meta.id + '/chapters/' + ch.id, { method: 'PUT', body: { content, expected } });
       ch.content = content;
+      onChapterSaved?.(ch);
       const cleaned = markChapterRevisionApplied(book, ch.id, {
         undo,
         autoClean: book.review.autoClean !== false,
