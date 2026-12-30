@@ -1,8 +1,8 @@
 import { fingerprint } from './editorial.js';
-import { mergeOutlineFacts } from './outline-facts.js';
+import { factKey, digest, suggestions, cleanupRows, applyRows } from './memory-digest.js';
 import { budget } from './budget.js';
 import { localModel } from './manuscript.js';
-import { proposal } from './canon.js';
+import { identifyCards } from './canon.js';
 
 const $ = id => document.getElementById(id);
 const signature = ch => fingerprint(JSON.stringify([ch.title, ch.content]));
@@ -15,84 +15,210 @@ export function setupMemory({ state, api, split, persist, flush, go, collect, re
   const list = $('memoryProposals');
   let timer, controller, current, message = '', paused = false;
 
+  let editing = false;
+  const report = $('memorySyncReport');
+  const accept = $('memoryAccept');
+  const dismiss = $('memoryIgnore');
+  const compact = $('memoryDigest');
+  const cleanup = $('memoryClean');
+  const minimum = $('memoryMinimum');
+  const limit = $('memoryLimit');
+  const events = $('memoryEvents');
+  function remember(sync,rows) {
+    sync.reviewed ||= {};
+    for (const row of rows) {
+      const facts = row.card ? row.details : [row.name];
+      for (const fact of facts) sync.reviewed[factKey(row.group,row.name,fact)] = true;
+    }
+  }
+
   function render() {
     const book = state.book;
     if (!book) return;
     if (current !== book) {
       controller?.abort();
       current = book;
-      paused = false;
+      paused = editing = false;
       message = '';
     }
+    if (state.view !== "bible") editing = false;
     const sync = book.memorySync ||= { chapters:{} };
     enabled.checked = sync.auto ?? !!state.settings.context.autoSummary;
-    const todo = written(book).filter(ch => sync.chapters[ch.id]?.key !== signature(ch));
-    const sourceBible = state.view === 'bible' ? collect() : book.bible;
-    const next = structuredClone(sourceBible);
-    const evidence = [];
+    minimum.value = String(sync.minimum ?? 2);
+    limit.value = String(sync.limit ?? 12);
+    events.checked = !!sync.events;
+    const records = [];
+    let todo = 0;
     for (const ch of written(book)) {
       const record = sync.chapters[ch.id];
-      if (!record || record.key !== signature(ch)) continue;
-      for (const facts of record.facts) {
-        if (mergeOutlineFacts(next,facts,ch.title).length) evidence.push(ch.title);
-      }
+      if (record?.key !== signature(ch)) { todo++; continue; }
+      records.push({title:ch.title,facts:digest(record.facts)});
     }
-    const draft = proposal(sourceBible, next);
-    start.textContent = controller ? 'Stop scan' : 'Refresh now';
+    const source = state.view === 'bible' ? collect() : book.bible;
+    const result = suggestions(source,records,sync);
+    const available = result.rows;
+    const rows = available.slice(0,Number(limit.value));
+    start.textContent = controller ? 'Stop' : 'Rescan all';
     const labels = ['characters','locations','themes','timeline'];
-    const counts = labels.map(key => (next[key]?.length || 0) - (book.bible[key]?.length || 0));
     document.querySelectorAll('#memList .mv').forEach((el,i) => {
       const approved = book.bible[labels[i]]?.length || 0;
-      el.textContent = approved + (counts[i] > 0 ? ' + ' + counts[i] : '');
-      el.title = approved + ' approved, ' + (counts[i] || 0) + ' suggested';
+      const count = available.filter(row=>row.field===labels[i] && !row.existing).length;
+      el.textContent = approved + (count ? ' + ' + count : '');
+      el.title = approved + ' approved, ' + count + ' suggested';
     });
-    const detail = [message, todo.length ? todo.length + ' chapters to scan' : 'Scans current',
-      draft.changes.length ? draft.changes.length + ' pending' : ''].filter(Boolean).join(' · ');
+    const detail = [message, todo ? todo + ' chapters to scan' : 'Scans current',
+      available.length ? available.length + ' pending' : '', result.hidden ? result.hidden+' filtered' : ''].filter(Boolean).join(' · ');
     status.textContent = detail;
-    $('memorySyncReport').textContent = detail;
-    $('memoryJump').textContent = draft.changes.length ? 'Review ' + draft.changes.length + ' additions' : 'Open memory';
-    list.replaceChildren();
-    $('memoryAccept').disabled = $('memoryIgnore').disabled = !draft.changes.length;
-    if (!draft.changes.length) return;
-    const from = document.createElement('p');
-    from.textContent = 'From ' + [...new Set(evidence)].join(', ');
-    list.append(from);
-    for (const change of draft.changes) {
-      const row = document.createElement('label');
-      row.className = 'canon-choice';
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.checked = change.selected;
-      input.onchange = () => { change.selected = input.checked; };
-      const span = document.createElement('span');
-      span.textContent = change.label + ' · ' + (typeof change.value === 'string' ? change.value : change.value.description || change.value.name);
-      row.append(input,span);
-      list.append(row);
-    }
+    $('memoryJump').textContent = available.length ? 'Review '+available.length+' suggestions' : 'Open memory';
+    if (editing && state.view === 'bible') return;
+    report.textContent = detail;
+    show(book,source,rows,false);
+  }
+
+  function show(book,source,rows,cleaning) {
+    const sync = book.memorySync;
     const before = JSON.stringify(book.bible);
-    const sources = JSON.stringify(written(book).map(ch => signature(ch)));
-    const baseline = state.view === 'bible' ? JSON.stringify(collect()) : '';
-    $('memoryAccept').onclick = async () => {
-      if (state.book !== book || JSON.stringify(book.bible) !== before) return;
-      if (baseline !== JSON.stringify(collect()) || sources !== JSON.stringify(written(book).map(ch => signature(ch)))) {
-        $('memorySyncReport').textContent = 'Save your edits first to refresh the suggestions.';
-        return;
+    const baseline = JSON.stringify(source);
+    const sources = JSON.stringify(written(book).map(signature));
+    function check() {
+      if (state.book !== book || state.view !== 'bible' || before !== JSON.stringify(book.bible) ||
+          baseline !== JSON.stringify(collect()) || sources !== JSON.stringify(written(book).map(signature))) {
+        throw new Error('The book changed. Reopen the Bible to refresh the preview.');
       }
+    }
+    list.replaceChildren();
+    compact.disabled = cleaning || !!controller || !rows.some(row=>row.card);
+    cleanup.disabled = !!controller;
+    accept.disabled = dismiss.disabled = !rows.length || !!controller;
+    dismiss.textContent = cleaning ? 'Discard preview' : 'Dismiss this batch';
+    for (const row of rows) {
+      const section = document.createElement('div');
+      section.className = 'memory-draft';
+      const label = document.createElement('label');
+      label.className = 'canon-choice';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = !!row.selected;
+      check.onchange = () => { row.selected = check.checked; row.edited = editing = true; };
+      const title = row.card ? row.name+' · '+(row.existing ? 'Update' : 'New') : row.field;
+      const heading = row.list ? 'Replace '+row.field : title;
+      label.append(check,heading);
+      const field = document.createElement('textarea');
+      field.rows = Math.min(7,Math.max(2,Math.ceil(row.value.length/70)));
+      field.value = row.value;
+      field.setAttribute('aria-label',heading);
+      field.oninput = () => {
+        editing = true;
+        row.edited = true;
+        row.value = field.value;
+        row.selected = check.checked = true;
+      };
+      const evidence = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = row.previous ? 'Compare original and sources' : 'Sources';
+      const body = document.createElement('pre');
+      body.textContent = [row.previous,...row.details,row.titles.join(' · ')].filter(Boolean).join('\n');
+      evidence.append(summary,body);
+      section.append(label,field,evidence);
+      list.append(section);
+    }
+    accept.onclick = async () => {
       try {
-        const result = draft.apply();
-        if (JSON.stringify(sourceBible) !== before) await flush();
-        if (book !== state.book || state.view !== 'bible') return;
-        await persist(book, result, false);
-      } catch (error) { $('memorySyncReport').textContent = error.message; return; }
-      if (book === state.book) { refresh(); render(); }
+        check();
+        const selected = rows.filter(row=>row.selected);
+        if (!selected.length) throw new Error('Select the changes to save.');
+        const next = identifyCards(applyRows(source,selected));
+        if (baseline !== before) await flush();
+        if (state.book !== book || state.view !== 'bible' || baseline !== JSON.stringify(collect())) throw new Error('Refresh the Bible after editing.');
+        await persist(book,next,false);
+        message = selected.length+' saved';
+        if (cleaning) {
+          // Mark matching chapter evidence as reviewed when it was already in the saved text.
+          for (const row of selected) {
+            for (const line of row.previous.split('\n')) {
+              const fact = row.field === 'timeline' ? line.replace(/^.*? — /u,'') : line;
+              const key = factKey(row.group,row.list ? fact : row.name,fact);
+              sync.reviewed ||= {};
+              sync.reviewed[key] = true;
+            }
+          }
+        } else remember(sync,selected);
+        try { await save(book); }
+        catch (error) { message = 'Bible saved. Could not save scan history · '+error.message; }
+        editing = false;
+        if (book === state.book) refresh();
+      } catch (e) { report.textContent = e.message; }
     };
-    $('memoryIgnore').onclick = async () => {
-      if (state.book !== book) return;
-      if (!confirm('Dismiss the remaining suggestions until those chapters change?')) return;
-      for (const entry of Object.values(sync.chapters)) entry.facts = [];
-      await save(book);
-      render();
+    dismiss.onclick = async () => {
+      try {
+        check();
+        if (!cleaning) {
+          remember(sync,rows);
+          await save(book);
+        }
+        editing = false;
+        message = '';
+        render();
+      } catch(e) { report.textContent = e.message; }
     };
+
+    async function condense(saved) {
+      if (controller || busy()) return void (report.textContent = 'Finish the active task first.');
+      check();
+      const limits = budget(state.settings,'review',state.model);
+      if (!localModel(limits.model)) throw new Error('Choose a local review model.');
+      const batch = saved ? cleanupRows(source).slice(0,Number(limit.value)) : rows.filter(row=>row.card);
+      if (!batch.length) throw new Error('No long or repeated entries to condense.');
+      clearTimeout(timer);
+      const ctl = controller = new AbortController();
+      const preview = [];
+      let removed = 0;
+      const errors = [];
+      start.textContent = 'Stop';
+      for (const el of [minimum,limit,events]) el.disabled = true;
+      list.inert = true;
+      editing = true;
+      compact.disabled = cleanup.disabled = accept.disabled = dismiss.disabled = true;
+      try {
+        for (const [i,row] of batch.entries()) {
+          report.textContent = 'Condensing '+row.name+' · '+(i+1)+'/'+batch.length;
+          try {
+            const result = await api('/story/condense',{method:'POST',signal:ctl.signal,body:{
+              model:limits.model,field:row.field,name:row.name,content:row.value,
+            }});
+            check();
+            preview.push({...row,value:result.text,selected:false});
+            removed += row.value.length-result.text.length;
+          } catch (e) {
+            ctl.signal.throwIfAborted();
+            check();
+            errors.push(row.name+' · '+e.message);
+          }
+        }
+      } finally {
+        controller = null;
+        list.inert = false;
+        for (const el of [minimum,limit,events]) el.disabled = false;
+        start.textContent = 'Rescan all';
+        if (book !== state.book) schedule();
+        else {
+          editing = cleaning || rows.some(r=>r.edited);
+          show(book,source,rows,cleaning);
+        }
+      }
+      if (ctl.signal.aborted) return;
+      if (!preview.length) throw new Error(errors[0] || 'No shorter wording returned.');
+      editing = true;
+      const replacements = new Map(preview.map(row=>[row.details,row]));
+      const output = saved ? preview : rows.map(row=>replacements.get(row.details) || row);
+      show(book,source,output,saved);
+      report.textContent = preview.length+' condensed · '+removed+' fewer characters. Select the wording to keep. '+(errors[0] || '');
+    }
+    const handle = saved => condense(saved).catch(e=>{
+      if (book === state.book) report.textContent = e.name === 'AbortError' ? 'Stopped' : e.message;
+    });
+    compact.onclick = ()=>handle(false);
+    cleanup.onclick = ()=>handle(true);
   }
 
   function save(book) {
@@ -101,7 +227,7 @@ export function setupMemory({ state, api, split, persist, flush, go, collect, re
 
   async function run(force = false) {
     const book = state.book;
-    if (!book || controller || (!force && (paused || !enabled.checked))) return;
+    if (!book || controller || (!force && (editing || paused || !enabled.checked))) return;
     if (!force && written(book).every(ch => signature(ch) === book.memorySync.chapters[ch.id]?.key)) {
       message = '';
       return render();
@@ -133,12 +259,12 @@ export function setupMemory({ state, api, split, persist, flush, go, collect, re
           message = ch.title + ' · ' + (i+1) + '/' + parts.length;
           status.textContent = $('memorySyncReport').textContent = message;
           facts.push(await api('/review/outline-facts',{method:'POST',signal:ctl.signal,body:{
-            model: limits.model, context: ch.title, passage: ch.content.slice(start,end),
+            model: limits.model, compact:true, context: ch.title, passage: ch.content.slice(start,end),
           }}));
           if (state.book !== book || key !== signature(ch) || ctl.signal.aborted) return;
         }
         const old = sync.chapters[ch.id];
-        sync.chapters[ch.id] = {key, facts};
+        sync.chapters[ch.id] = {key, facts:[digest(facts)]};
         try { await save(book); }
         catch (error) {
           if (old) sync.chapters[ch.id] = old;
@@ -164,12 +290,29 @@ export function setupMemory({ state, api, split, persist, flush, go, collect, re
     clearTimeout(timer);
     if (!state.book) return;
     render();
-    if (enabled.checked && !paused) timer = setTimeout(() => run(), 12000);
+    if (enabled.checked && !paused && !editing) timer = setTimeout(() => run(), 12000);
   }
 
+  for (const control of [minimum,limit,events]) control.onchange = async () => {
+    const book = state.book;
+    if (editing && !confirm('Discard preview edits and refresh suggestions?')) {
+      render();
+      return;
+    }
+    const sync = book.memorySync;
+    sync.minimum = Number(minimum.value);
+    sync.limit = Number(limit.value);
+    sync.events = events.checked;
+    editing = false;
+    render();
+    try { await save(book); }
+    catch (e) { report.textContent = e.message; }
+  };
   start.onclick = () => {
     clearTimeout(timer);
     if (controller) { paused = true; controller.abort(); return; }
+    if (editing && !confirm('Discard preview edits and rescan all chapters?')) return;
+    editing = false;
     paused = false;
     run(true);
     render();

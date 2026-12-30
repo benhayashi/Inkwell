@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="pageview.css" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🖋️</text></svg>" />
-  <link rel="stylesheet" href="workshop.css?v=scenes1">
+  <link rel="stylesheet" href="workshop.css?v=digest3">
 </head>
 <body>
 <a href="#canvas" class="skip-link visually-hidden">Skip to workspace</a>
@@ -337,13 +337,25 @@
           <div class="pane narrow">
             <div class="pane-head"><div><h1>Story bible</h1><div class="submeta">The single source of truth. Every generation is checked against this.</div></div></div>
             <section class="card" id="memoryInbox">
-              <div class="bible-head"><h3>Memory updates</h3><button class="btn ghost sm" id="memorySyncNow">Refresh now</button></div>
+              <div class="bible-head"><h3>Memory updates</h3><button class="btn ghost sm" id="memorySyncNow">Rescan all</button></div>
               <label class="setcheck"><input id="memoryAuto" type="checkbox"> Scan changed chapters automatically using the review model</label>
+              <div class="canon-grid">
+                <label>Suggest new entries<select id="memoryMinimum">
+                  <option value="1">From one chapter</option><option value="2" selected>In 2+ chapters</option><option value="3">In 3+ chapters</option>
+                </select></label>
+                <label>Review at once<select id="memoryLimit"><option>5</option><option selected>12</option><option>25</option></select></label>
+              </div>
+              <label class="setcheck"><input id="memoryEvents" type="checkbox"> Include major timeline changes</label>
+              <div class="backup-buttons">
+                <button class="btn ghost sm" id="memoryDigest">Condense suggestions with AI</button>
+                <button class="btn ghost sm" id="memoryClean">Condense saved Bible</button>
+              </div>
+              <p class="submeta">The review model combines repeated details. Compare the wording and select replacements to save. Locked fields are skipped.</p>
               <p class="submeta" id="memorySyncReport" role="status"></p>
               <div id="memoryProposals"></div>
               <div class="backup-buttons">
-                <button class="btn primary sm" id="memoryAccept" disabled>Save selected facts</button>
-                <button class="btn ghost sm" id="memoryIgnore" disabled>Dismiss remaining</button>
+                <button class="btn primary sm" id="memoryAccept" disabled>Save selected</button>
+                <button class="btn ghost sm" id="memoryIgnore" disabled>Dismiss pending</button>
               </div>
             </section>
             <section class="card canon-tools">
@@ -1070,6 +1082,6 @@
 </dialog>
 
 <script src="vendor/jszip.min.js"></script>
-<script type="module" src="app.js?v=charactermerge2"></script>
+<script type="module" src="app.js?v=digest3"></script>
 </body>
 </html>

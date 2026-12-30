@@ -620,3 +620,12 @@ dialog.scene-dialog { width:min(760px,95vw); max-width:95vw; max-height:92dvh; }
   .scene-grid { grid-template-columns:minmax(0,1fr); }
   .scene-dialog .modal-foot { flex-wrap:wrap; }
 }
+
+#memoryInbox .canon-grid { margin-block:12px; }
+#memoryInbox select { display:block; margin-top:5px; width:100%; }
+#memoryProposals { max-height:55vh; overflow:auto; }
+.memory-draft { padding:12px 0; border-bottom:1px solid var(--line); }
+.memory-draft textarea { width:100%; padding:9px; resize:vertical; line-height:1.5; }
+.memory-draft details { font-size:13px; margin-block:6px; }
+.memory-draft summary { cursor:pointer; }
+.memory-draft pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
